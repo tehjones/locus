@@ -22,6 +22,10 @@ struct MenuContent: View {
 
         Divider()
 
+        Text(appDelegate.isKeyboardInterceptorRunning ? "Test shortcut: Cmd+Option+Tab" : "Test shortcut inactive")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
         Button("Dump Active Display Windows") {
             appDelegate.dumpActiveDisplayWindows()
         }
