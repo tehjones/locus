@@ -37,8 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let activationVerificationAttempts = 8
     private let maxEventTapStartAttempts = 12
     private let shortcutRelaunchPollInterval: TimeInterval = 0.5
-    private let permissionPromptRelaunchFallbackDelay: TimeInterval = 45.0
-    private let permissionSettingsRelaunchFallbackDelay: TimeInterval = 300.0
     private let eventTapRelaunchDelay: TimeInterval = 1.5
     private let shortcutAutoRelaunchKey = "didAutoRelaunchForShortcutActivation"
 
@@ -250,10 +248,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @discardableResult
     private func scheduleShortcutAutoRelaunchIfNeeded(reason: ShortcutRelaunchReason) -> Bool {
         if pendingShortcutRelaunchWorkItem != nil {
+            if reason == .permissionSettings {
+                didObservePermissionSettings = didObservePermissionSettings || Self.isSystemSettingsFrontmost
+                shortcutRelaunchStatus = "Will reopen after settings close"
+            }
             return true
         }
 
-        guard canAutoRelaunchShortcut else {
+        guard canAutoRelaunchShortcut(ignoringGuard: reason != .eventTapFailure) else {
             return false
         }
 
@@ -261,35 +263,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         case .permissionRequest:
             didObservePermissionSettings = Self.isSystemSettingsFrontmost
             shortcutRelaunchStatus = "Waiting for permissions..."
-            schedulePermissionSettingsRelaunchCheck(
-                deadline: Date().addingTimeInterval(permissionPromptRelaunchFallbackDelay)
-            )
+            schedulePermissionSettingsRelaunchCheck()
         case .permissionSettings:
             didObservePermissionSettings = Self.isSystemSettingsFrontmost
             shortcutRelaunchStatus = "Will reopen after settings close"
-            schedulePermissionSettingsRelaunchCheck(
-                deadline: Date().addingTimeInterval(permissionSettingsRelaunchFallbackDelay)
-            )
+            schedulePermissionSettingsRelaunchCheck()
         case .eventTapFailure:
             didObservePermissionSettings = false
             shortcutRelaunchStatus = "Reopening to activate shortcut..."
-            scheduleShortcutRelaunch(after: eventTapRelaunchDelay)
+            scheduleShortcutRelaunch(after: eventTapRelaunchDelay, setsGuard: true)
         }
 
         return true
     }
 
-    private func schedulePermissionSettingsRelaunchCheck(deadline: Date) {
+    private func schedulePermissionSettingsRelaunchCheck() {
         let work = DispatchWorkItem { [weak self] in
-            self?.checkPermissionSettingsRelaunch(deadline: deadline)
+            self?.checkPermissionSettingsRelaunch()
         }
         pendingShortcutRelaunchWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + shortcutRelaunchPollInterval, execute: work)
     }
 
-    private func checkPermissionSettingsRelaunch(deadline: Date) {
+    private func checkPermissionSettingsRelaunch() {
         pendingShortcutRelaunchWorkItem = nil
-        guard canAutoRelaunchShortcut else {
+        guard canAutoRelaunchShortcut(ignoringGuard: true) else {
             shortcutRelaunchStatus = nil
             return
         }
@@ -297,21 +295,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if Self.isSystemSettingsFrontmost {
             didObservePermissionSettings = true
             shortcutRelaunchStatus = "Will reopen after settings close"
-            schedulePermissionSettingsRelaunchCheck(deadline: deadline)
+            schedulePermissionSettingsRelaunchCheck()
             return
         }
 
-        if didObservePermissionSettings || Date() >= deadline {
-            relaunchToApplyPermissions()
+        if didObservePermissionSettings {
+            relaunchToApplyPermissions(setsGuard: false)
             return
         }
 
-        schedulePermissionSettingsRelaunchCheck(deadline: deadline)
+        schedulePermissionSettingsRelaunchCheck()
     }
 
-    private func scheduleShortcutRelaunch(after delay: TimeInterval) {
+    private func scheduleShortcutRelaunch(after delay: TimeInterval, setsGuard: Bool) {
         let work = DispatchWorkItem { [weak self] in
-            self?.relaunchToApplyPermissions()
+            self?.relaunchToApplyPermissions(setsGuard: setsGuard)
         }
         pendingShortcutRelaunchWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -324,14 +322,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         didObservePermissionSettings = false
     }
 
-    private func relaunchToApplyPermissions() {
+    private func relaunchToApplyPermissions(setsGuard: Bool) {
         pendingShortcutRelaunchWorkItem = nil
-        guard canAutoRelaunchShortcut else {
+        guard canAutoRelaunchShortcut(ignoringGuard: !setsGuard) else {
             shortcutRelaunchStatus = nil
             return
         }
 
-        UserDefaults.standard.set(true, forKey: shortcutAutoRelaunchKey)
+        if setsGuard {
+            UserDefaults.standard.set(true, forKey: shortcutAutoRelaunchKey)
+        }
         shortcutRelaunchStatus = "Reopening to activate shortcut..."
         shortcutStatus = shortcutRelaunchStatus ?? "Reopening..."
 
@@ -350,10 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private var canAutoRelaunchShortcut: Bool {
+    private func canAutoRelaunchShortcut(ignoringGuard: Bool) -> Bool {
         isAppBundleRuntime
             && !isKeyboardInterceptorRunning
-            && !UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey)
+            && (ignoringGuard || !UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey))
     }
 
     private var isAppBundleRuntime: Bool {
