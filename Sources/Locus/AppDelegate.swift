@@ -17,10 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let overlayController = SwitcherOverlayController()
     private var keyboardInterceptor: KeyboardInterceptor?
     private var appActivationObserver: NSObjectProtocol?
+    private var appDeactivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
     private var pendingShortcutRelaunchWorkItem: DispatchWorkItem?
     private var shortcutRelaunchStatus: String?
     private var didObservePermissionSettings = false
+    private var isShortcutRelaunching = false
     private var didRequestPermissionsThisSession = false
     private var eventTapStartAttempts = 0
     private var recentAppIDs: [String] = []
@@ -55,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Diagnostics.log("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
 
         refreshPermissionState()
+        Diagnostics.permission("startup \(runtimeSummary) accessibility=\(isAccessibilityTrusted) inputMonitoring=\(isEventListeningTrusted)")
         if !arePermissionsGranted {
             requestPermissions(resetAutoRelaunchGuard: false)
         }
@@ -75,6 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if let appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
         }
+        if let appDeactivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appDeactivationObserver)
+        }
     }
 
     func requestPermissions() {
@@ -94,17 +100,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         isAccessibilityTrusted = AXIsProcessTrustedWithOptions(options)
         isEventListeningTrusted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
+        Diagnostics.permission("request-permissions resetGuard=\(resetAutoRelaunchGuard) accessibility=\(isAccessibilityTrusted) inputMonitoring=\(isEventListeningTrusted) \(runtimeSummary)")
         syncKeyboardInterceptor()
         scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionRequest)
     }
 
     func openAccessibilitySettings() {
+        Diagnostics.permission("open-settings target=accessibility \(runtimeSummary)")
         openPrivacySettings(anchor: "Privacy_Accessibility")
         UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
         scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
     }
 
     func openInputMonitoringSettings() {
+        Diagnostics.permission("open-settings target=input-monitoring \(runtimeSummary)")
         openPrivacySettings(anchor: "Privacy_ListenEvent")
         UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
         scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
@@ -112,10 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func retryShortcutActivation() {
         guard arePermissionsGranted else {
+            Diagnostics.permission("retry-shortcut while-permissions-missing accessibility=\(isAccessibilityTrusted) inputMonitoring=\(isEventListeningTrusted)")
             requestPermissions()
             return
         }
 
+        Diagnostics.permission("retry-shortcut \(runtimeSummary)")
         UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
         cancelShortcutAutoRelaunch()
         keyboardInterceptor?.stop()
@@ -251,14 +262,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             if reason == .permissionSettings {
                 didObservePermissionSettings = didObservePermissionSettings || Self.isSystemSettingsFrontmost
                 shortcutRelaunchStatus = "Will reopen after settings close"
+                Diagnostics.permission("shortcut-relaunch already-pending reason=\(reason) observedSettings=\(didObservePermissionSettings)")
             }
             return true
         }
 
         guard canAutoRelaunchShortcut(ignoringGuard: reason != .eventTapFailure) else {
+            Diagnostics.permission("shortcut-relaunch not-armed reason=\(reason) appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching) guarded=\(UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey))")
             return false
         }
 
+        Diagnostics.permission("shortcut-relaunch armed reason=\(reason) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) \(runtimeSummary)")
         switch reason {
         case .permissionRequest:
             didObservePermissionSettings = Self.isSystemSettingsFrontmost
@@ -289,22 +303,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         pendingShortcutRelaunchWorkItem = nil
         guard canAutoRelaunchShortcut(ignoringGuard: true) else {
             shortcutRelaunchStatus = nil
+            Diagnostics.permission("settings-relaunch cancelled appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching)")
             return
         }
 
         if Self.isSystemSettingsFrontmost {
             didObservePermissionSettings = true
             shortcutRelaunchStatus = "Will reopen after settings close"
+            Diagnostics.permission("settings-observed frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
             schedulePermissionSettingsRelaunchCheck()
             return
         }
 
         if didObservePermissionSettings {
-            relaunchToApplyPermissions(setsGuard: false)
+            schedulePermissionSettingsClosedRelaunch(reason: "poll")
             return
         }
 
         schedulePermissionSettingsRelaunchCheck()
+    }
+
+    private func schedulePermissionSettingsClosedRelaunch(reason: String) {
+        guard canAutoRelaunchShortcut(ignoringGuard: true) else {
+            return
+        }
+
+        pendingShortcutRelaunchWorkItem?.cancel()
+        pendingShortcutRelaunchWorkItem = nil
+        shortcutRelaunchStatus = "Reopening to activate shortcut..."
+        Diagnostics.permission("settings-closed-relaunch reason=\(reason) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
+        scheduleShortcutRelaunch(after: 0.3, setsGuard: false)
     }
 
     private func scheduleShortcutRelaunch(after delay: TimeInterval, setsGuard: Bool) {
@@ -326,6 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         pendingShortcutRelaunchWorkItem = nil
         guard canAutoRelaunchShortcut(ignoringGuard: !setsGuard) else {
             shortcutRelaunchStatus = nil
+            Diagnostics.permission("relaunch skipped setsGuard=\(setsGuard) appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching)")
             return
         }
 
@@ -334,25 +363,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
         shortcutRelaunchStatus = "Reopening to activate shortcut..."
         shortcutStatus = shortcutRelaunchStatus ?? "Reopening..."
+        isShortcutRelaunching = true
+        Diagnostics.permission("relaunch attempt setsGuard=\(setsGuard) bundleURL=\(Bundle.main.bundleURL.path)")
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-n", Bundle.main.bundleURL.path]
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] app, error in
+            DispatchQueue.main.async {
+                guard let self else {
+                    return
+                }
 
-        do {
-            try process.run()
-            NSApplication.shared.terminate(nil)
-        } catch {
-            Diagnostics.log("Locus permission relaunch failed error=\(error)")
-            shortcutStatus = "Shortcut inactive: relaunch failed"
-            shortcutRelaunchStatus = nil
-            canRetryShortcutActivation = true
+                if let error {
+                    Diagnostics.permission("relaunch failed error=\(error)")
+                    self.isShortcutRelaunching = false
+                    self.shortcutStatus = "Shortcut inactive: relaunch failed"
+                    self.shortcutRelaunchStatus = nil
+                    self.canRetryShortcutActivation = true
+                    return
+                }
+
+                Diagnostics.permission("relaunch launched newPID=\(app?.processIdentifier ?? -1)")
+                NSApplication.shared.terminate(nil)
+            }
         }
     }
 
     private func canAutoRelaunchShortcut(ignoringGuard: Bool) -> Bool {
         isAppBundleRuntime
             && !isKeyboardInterceptorRunning
+            && !isShortcutRelaunching
             && (ignoringGuard || !UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey))
     }
 
@@ -381,12 +422,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private static var isSystemSettingsFrontmost: Bool {
-        guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
+        guard let frontmostApplication = NSWorkspace.shared.frontmostApplication else {
             return false
         }
 
-        return bundleID == "com.apple.systempreferences"
-            || bundleID == "com.apple.SystemSettings"
+        return isSystemSettings(frontmostApplication)
+    }
+
+    private static func isSystemSettings(_ app: NSRunningApplication) -> Bool {
+        app.bundleIdentifier == "com.apple.systempreferences"
+            || app.bundleIdentifier == "com.apple.SystemSettings"
     }
 
     private func stepSwitcher(direction: SwitchDirection) {
@@ -659,7 +704,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 return
             }
             self?.record(app)
+            self?.recordPermissionSettingsActivation(app)
         }
+
+        appDeactivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            self?.recordPermissionSettingsDeactivation(app)
+        }
+    }
+
+    private func recordPermissionSettingsActivation(_ app: NSRunningApplication) {
+        guard Self.isSystemSettings(app) else {
+            return
+        }
+
+        didObservePermissionSettings = true
+        if pendingShortcutRelaunchWorkItem != nil {
+            shortcutRelaunchStatus = "Will reopen after settings close"
+        }
+        Diagnostics.permission("settings-activated app=\(Self.describe(app))")
+    }
+
+    private func recordPermissionSettingsDeactivation(_ app: NSRunningApplication) {
+        guard Self.isSystemSettings(app), didObservePermissionSettings else {
+            return
+        }
+
+        Diagnostics.permission("settings-deactivated app=\(Self.describe(app))")
+        schedulePermissionSettingsClosedRelaunch(reason: "workspace-deactivate")
     }
 
     private func recordFrontmostApp() {
@@ -723,6 +801,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         @unknown default:
             return "unknown(\(policy.rawValue))"
         }
+    }
+
+    private var runtimeSummary: String {
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "debug"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+        return "version=\(shortVersion) build=\(build) pid=\(ProcessInfo.processInfo.processIdentifier) bundleURL=\(Bundle.main.bundleURL.path)"
     }
 
     private func candidateSummary(_ candidates: [CandidateApp]) -> String {

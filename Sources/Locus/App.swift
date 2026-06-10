@@ -65,7 +65,7 @@ struct MenuContent: View {
         Button("About Locus") {
             NSApplication.shared.orderFrontStandardAboutPanel(options: [
                 .applicationName: "Locus",
-                .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "debug",
+                .applicationVersion: Self.applicationVersion,
                 .credits: NSAttributedString(
                     string: "Experimental app switcher scoped to the active display.",
                     attributes: [.font: NSFont.systemFont(ofSize: 11)]
@@ -81,5 +81,11 @@ struct MenuContent: View {
         Button("Quit") {
             NSApplication.shared.terminate(nil)
         }
+    }
+
+    private static var applicationVersion: String {
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "debug"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+        return "\(shortVersion) (\(build))"
     }
 }

@@ -45,6 +45,9 @@ If Input Monitoring is still shown as not granted, use the menu item to open
 Input Monitoring settings and enable Locus there. If shortcut activation still
 fails after the automatic reopen, use `Retry Shortcut` from the menu.
 
+Permission and relaunch diagnostics are written to
+`~/Library/Logs/Locus/permission.log`.
+
 Use the menu bar item to run `Dump Active Display Windows`, then check the
 process output.
 
