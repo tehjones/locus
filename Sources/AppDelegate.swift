@@ -12,6 +12,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var appActivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
     private var recentAppIDs: [String] = []
+    private var cycleCandidateIDs: [String] = []
+    private var cycleSelectedID: String?
+    private var cycleResetWorkItem: DispatchWorkItem?
+    private let cycleTimeout: TimeInterval = 1.2
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         refreshAccessibilityState()
@@ -26,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        cycleResetWorkItem?.cancel()
         keyboardInterceptor?.stop()
         if let appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
@@ -102,26 +107,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let orderedCandidates = ordered(candidates)
         guard orderedCandidates.count > 1 else {
             print("Locus: not enough candidates to switch")
+            resetCycleSession()
             return
         }
 
         let currentID = NSWorkspace.shared.frontmostApplication.flatMap(Self.appID)
-        let currentIndex = currentID.flatMap { id in
-            orderedCandidates.firstIndex { $0.id == id }
+        let cycleCandidates = candidatesForCycle(orderedCandidates, currentID: currentID)
+        let selectedID = cycleSelectedID ?? currentID
+        let selectedIndex = selectedID.flatMap { id in
+            cycleCandidates.firstIndex { $0.id == id }
         }
 
         let targetIndex: Int
         switch direction {
         case .forward:
-            targetIndex = currentIndex.map { ($0 + 1) % orderedCandidates.count } ?? 0
+            targetIndex = selectedIndex.map { ($0 + 1) % cycleCandidates.count } ?? 0
         case .backward:
-            targetIndex = currentIndex.map { ($0 - 1 + orderedCandidates.count) % orderedCandidates.count } ?? orderedCandidates.count - 1
+            targetIndex = selectedIndex.map { ($0 - 1 + cycleCandidates.count) % cycleCandidates.count } ?? cycleCandidates.count - 1
         }
 
-        let target = orderedCandidates[targetIndex]
+        let target = cycleCandidates[targetIndex]
+        cycleSelectedID = target.id
+        scheduleCycleReset()
         activate(target)
         lastDumpSummary = "Switched to \(target.name)"
         print("Locus test switch: \(target.name)")
+    }
+
+    private func candidatesForCycle(_ candidates: [CandidateApp], currentID: String?) -> [CandidateApp] {
+        let currentIDs = candidates.map(\.id)
+        let canReuseCycle = !cycleCandidateIDs.isEmpty && Set(cycleCandidateIDs) == Set(currentIDs)
+
+        if canReuseCycle {
+            let candidateByID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+            let frozenCandidates = cycleCandidateIDs.compactMap { candidateByID[$0] }
+            if frozenCandidates.count > 1 {
+                return frozenCandidates
+            }
+        }
+
+        cycleCandidateIDs = currentIDs
+        cycleSelectedID = currentID.flatMap { id in
+            currentIDs.contains(id) ? id : nil
+        }
+        return candidates
+    }
+
+    private func scheduleCycleReset() {
+        cycleResetWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.resetCycleSession()
+        }
+        cycleResetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + cycleTimeout, execute: work)
+    }
+
+    private func resetCycleSession() {
+        cycleResetWorkItem?.cancel()
+        cycleResetWorkItem = nil
+        cycleCandidateIDs = []
+        cycleSelectedID = nil
     }
 
     private func currentCandidates() -> (DisplayInfo, [CandidateApp])? {
