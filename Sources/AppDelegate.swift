@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private let displayResolver = DisplayResolver()
     private let windowProvider = WindowProvider()
+    private let windowActivator = WindowActivator()
     private let overlayController = SwitcherOverlayController()
     private var keyboardInterceptor: KeyboardInterceptor?
     private var appActivationObserver: NSObjectProtocol?
@@ -225,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard let app = NSRunningApplication(processIdentifier: candidate.pid) else {
             return
         }
-        app.activate(options: [.activateIgnoringOtherApps])
+        windowActivator.activate(candidate, app: app)
         record(app)
     }
 

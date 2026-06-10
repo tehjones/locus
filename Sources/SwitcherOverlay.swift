@@ -48,7 +48,8 @@ final class SwitcherOverlayController {
     }
 
     private func frame(for itemCount: Int, on display: DisplayInfo) -> CGRect {
-        let width = min(max(CGFloat(itemCount) * 96 + 32, 180), display.appKitFrame.width - 80)
+        let maxWidth = max(display.appKitFrame.width - 80, 180)
+        let width = min(max(CGFloat(itemCount) * 96 + 32, 180), maxWidth)
         let height: CGFloat = 116
         return CGRect(
             x: display.appKitFrame.midX - width / 2,
@@ -78,30 +79,50 @@ struct SwitcherOverlayView: View {
     let selectedID: String?
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(items) { item in
-                VStack(spacing: 7) {
-                    Image(nsImage: item.icon)
-                        .resizable()
-                        .frame(width: 48, height: 48)
-                    Text(item.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(width: 78)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(items) { item in
+                        VStack(spacing: 7) {
+                            Image(nsImage: item.icon)
+                                .resizable()
+                                .frame(width: 48, height: 48)
+                            Text(item.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(width: 78)
+                        }
+                        .id(item.id)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 6)
+                        .background(item.id == selectedID ? Color.accentColor.opacity(0.24) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(item.id == selectedID ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 2)
+                        }
+                    }
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 6)
-                .background(item.id == selectedID ? Color.accentColor.opacity(0.24) : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(item.id == selectedID ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 2)
-                }
+                .padding(12)
+            }
+            .onAppear {
+                scroll(to: selectedID, proxy: proxy)
+            }
+            .onChange(of: selectedID) { selectedID in
+                scroll(to: selectedID, proxy: proxy)
             }
         }
-        .padding(12)
         .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func scroll(to id: String?, proxy: ScrollViewProxy) {
+        guard let id else { return }
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.08)) {
+                proxy.scrollTo(id, anchor: .center)
+            }
+        }
     }
 }

@@ -130,13 +130,10 @@ final class KeyboardInterceptor {
             return isSwitching ? nil : Unmanaged.passUnretained(event)
         }
 
-        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        if !isRepeat {
-            let direction: SwitchDirection = flags.contains(.maskShift) ? .backward : .forward
-            isSwitching = true
-            DispatchQueue.main.async { [onStep] in
-                onStep(direction)
-            }
+        let direction: SwitchDirection = flags.contains(.maskShift) ? .backward : .forward
+        isSwitching = true
+        DispatchQueue.main.async { [onStep] in
+            onStep(direction)
         }
 
         return nil
