@@ -2,6 +2,7 @@ import Foundation
 
 enum Diagnostics {
     private static let isEnabled = ProcessInfo.processInfo.environment["LOCUS_DEBUG"] == "1"
+    private static let queue = DispatchQueue(label: "com.sergey.locus.diagnostics")
 
     static func log(_ message: @autoclosure () -> String) {
         guard isEnabled else {
@@ -9,7 +10,7 @@ enum Diagnostics {
         }
 
         let output = message()
-        DispatchQueue.global(qos: .utility).async {
+        queue.async {
             print(output)
         }
     }

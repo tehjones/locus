@@ -5,9 +5,19 @@ let package = Package(
     name: "Locus",
     platforms: [.macOS(.v13)],
     targets: [
+        .target(
+            name: "LocusCore",
+            path: "Sources/LocusCore"
+        ),
         .executableTarget(
             name: "Locus",
-            path: "Sources"
+            dependencies: ["LocusCore"],
+            path: "Sources/Locus"
+        ),
+        .executableTarget(
+            name: "LocusCoreTests",
+            dependencies: ["LocusCore"],
+            path: "Tests/LocusCoreTests"
         ),
     ]
 )

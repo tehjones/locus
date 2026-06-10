@@ -9,7 +9,7 @@ if [ -z "${BUILD_NUMBER:-}" ]; then
 fi
 APP_DIR="$APP_NAME.app"
 
-swift build -c release
+swift build -c release --product "$APP_NAME"
 
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"

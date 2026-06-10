@@ -1,4 +1,5 @@
 import AppKit
+import LocusCore
 import SwiftUI
 
 struct SwitcherOverlayItem: Identifiable {
@@ -19,6 +20,7 @@ final class SwitcherOverlayController {
         onSelect: @escaping (String) -> Void,
         onCommit: @escaping () -> Void
     ) {
+        pruneItemCache(for: candidates)
         let items = candidates.map { item(for: $0) }
 
         let content = SwitcherOverlayView(
@@ -84,6 +86,13 @@ final class SwitcherOverlayController {
         )
         itemCache[candidate.id] = item
         return item
+    }
+
+    private func pruneItemCache(for candidates: [CandidateApp]) {
+        let liveIDs = Set(candidates.map(\.id))
+        itemCache = itemCache.filter { id, _ in
+            liveIDs.contains(id) || !id.hasPrefix("pid:")
+        }
     }
 
     private func icon(for candidate: CandidateApp) -> NSImage {

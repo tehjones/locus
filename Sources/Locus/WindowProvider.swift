@@ -1,39 +1,12 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import LocusCore
 
-struct WindowInfo: Identifiable {
-    let id: CGWindowID
-    let pid: pid_t
-    let ownerName: String
-    let appName: String
+private struct RunningAppInfo {
+    let localizedName: String?
     let bundleID: String?
     let activationPolicy: NSApplication.ActivationPolicy?
-    let title: String?
-    let bounds: CGRect
-    let layer: Int
-    let alpha: Double
-
-    var center: CGPoint {
-        CGPoint(x: bounds.midX, y: bounds.midY)
-    }
-
-    var isNormalAppWindow: Bool {
-        layer == 0
-            && alpha > 0
-            && bounds.width >= 80
-            && bounds.height >= 40
-            && pid != getpid()
-            && activationPolicy == .regular
-    }
-}
-
-struct CandidateApp: Identifiable {
-    let id: String
-    let name: String
-    let bundleID: String?
-    let pid: pid_t
-    var windows: [WindowInfo]
 }
 
 final class WindowProvider {
@@ -43,7 +16,8 @@ final class WindowProvider {
             return []
         }
 
-        return rawWindows.compactMap(windowInfo)
+        var appInfoByPID: [pid_t: RunningAppInfo] = [:]
+        return rawWindows.compactMap { windowInfo(from: $0, appInfoByPID: &appInfoByPID) }
     }
 
     func candidates(on display: DisplayInfo, windows: [WindowInfo]) -> [CandidateApp] {
@@ -73,7 +47,7 @@ final class WindowProvider {
         return result
     }
 
-    private func windowInfo(from raw: [String: Any]) -> WindowInfo? {
+    private func windowInfo(from raw: [String: Any], appInfoByPID: inout [pid_t: RunningAppInfo]) -> WindowInfo? {
         guard let rawID = raw[kCGWindowNumber as String],
               let rawPID = raw[kCGWindowOwnerPID as String],
               let ownerName = raw[kCGWindowOwnerName as String] as? String,
@@ -85,21 +59,36 @@ final class WindowProvider {
 
         let id = CGWindowID(Self.intValue(rawID))
         let pid = pid_t(Self.intValue(rawPID))
-        let app = NSRunningApplication(processIdentifier: pid)
+        let appInfo = appInfo(for: pid, cache: &appInfoByPID)
         let title = raw[kCGWindowName as String] as? String
 
         return WindowInfo(
             id: id,
             pid: pid,
             ownerName: ownerName,
-            appName: app?.localizedName ?? ownerName,
-            bundleID: app?.bundleIdentifier,
-            activationPolicy: app?.activationPolicy,
+            appName: appInfo.localizedName ?? ownerName,
+            bundleID: appInfo.bundleID,
+            activationPolicy: appInfo.activationPolicy,
             title: title?.isEmpty == true ? nil : title,
             bounds: bounds,
             layer: Self.intValue(raw[kCGWindowLayer as String]),
             alpha: Self.doubleValue(raw[kCGWindowAlpha as String])
         )
+    }
+
+    private func appInfo(for pid: pid_t, cache: inout [pid_t: RunningAppInfo]) -> RunningAppInfo {
+        if let cached = cache[pid] {
+            return cached
+        }
+
+        let app = NSRunningApplication(processIdentifier: pid)
+        let info = RunningAppInfo(
+            localizedName: app?.localizedName,
+            bundleID: app?.bundleIdentifier,
+            activationPolicy: app?.activationPolicy
+        )
+        cache[pid] = info
+        return info
     }
 
     private static func intValue(_ value: Any?) -> Int {

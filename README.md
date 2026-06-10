@@ -9,7 +9,13 @@ activates the selected app when Command is released.
 ## Build
 
 ```sh
-swift build
+swift build --product Locus
+```
+
+## Test
+
+```sh
+swift run LocusCoreTests
 ```
 
 ## Run

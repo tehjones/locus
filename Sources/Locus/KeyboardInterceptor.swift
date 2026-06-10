@@ -1,11 +1,7 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
-
-enum SwitchDirection {
-    case forward
-    case backward
-}
+import LocusCore
 
 final class KeyboardInterceptor {
     private static let tabKeyCode: CGKeyCode = 0x30
@@ -14,6 +10,14 @@ final class KeyboardInterceptor {
     private static let qKeyCode: CGKeyCode = 0x0C
     private static let leftArrowKeyCode: CGKeyCode = 0x7B
     private static let rightArrowKeyCode: CGKeyCode = 0x7C
+    private static let consumedDuringSwitch: Set<CGKeyCode> = [
+        tabKeyCode,
+        escapeKeyCode,
+        hKeyCode,
+        qKeyCode,
+        leftArrowKeyCode,
+        rightArrowKeyCode,
+    ]
 
     private let onStep: (SwitchDirection) -> Void
     private let onCommit: () -> Void
@@ -22,6 +26,7 @@ final class KeyboardInterceptor {
     private let onQuit: () -> Void
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var runLoop: CFRunLoop?
     private var retainedSelf: Unmanaged<KeyboardInterceptor>?
     private var commandReleaseMonitor: DispatchSourceTimer?
     private var isSwitching = false
@@ -80,33 +85,54 @@ final class KeyboardInterceptor {
             return false
         }
 
+        let currentRunLoop = CFRunLoopGetCurrent()
         eventTap = tap
         runLoopSource = source
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+        runLoop = currentRunLoop
+        CFRunLoopAddSource(currentRunLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         isRunning = true
         return true
     }
 
     func stop() {
+        stopCommandReleaseMonitor()
+        if let runLoopSource, let runLoop {
+            CFRunLoopRemoveSource(runLoop, runLoopSource, .commonModes)
+        }
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        stopCommandReleaseMonitor()
-        if let runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
+            CFMachPortInvalidate(tap)
         }
         eventTap = nil
         runLoopSource = nil
+        runLoop = nil
         retainedSelf?.release()
         retainedSelf = nil
         isRunning = false
     }
 
+    func finishExternalCommit() {
+        guard isSwitching else {
+            return
+        }
+
+        isSwitching = false
+        stopCommandReleaseMonitor()
+        Diagnostics.log("Locus key external commit")
+    }
+
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            let wasSwitching = isSwitching
             isSwitching = false
             stopCommandReleaseMonitor()
+            if wasSwitching {
+                Diagnostics.log("Locus key cancel reason=tapDisabled")
+                DispatchQueue.main.async { [onCancel] in
+                    onCancel()
+                }
+            }
             if AXIsProcessTrusted(), let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
@@ -122,7 +148,7 @@ final class KeyboardInterceptor {
         }
 
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-        if type == .keyUp, isSwitching, keyCode == Self.tabKeyCode {
+        if type == .keyUp, isSwitching, Self.consumedDuringSwitch.contains(keyCode) {
             return nil
         }
 

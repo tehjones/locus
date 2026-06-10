@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import LocusCore
 
 struct DisplayInfo: Identifiable {
     let id: CGDirectDisplayID
@@ -11,28 +12,30 @@ struct DisplayInfo: Identifiable {
 
 final class DisplayResolver {
     func activeDisplay(from windows: [WindowInfo]) -> DisplayInfo? {
+        let availableDisplays = displays()
+
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            let focusedWindowCenter = focusedWindowCenter(for: pid),
-           let display = display(containing: focusedWindowCenter) {
+           let display = display(containing: focusedWindowCenter, in: availableDisplays) {
             return display
         }
 
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            let frontWindow = windows.first(where: { $0.pid == pid && $0.isNormalAppWindow }),
-           let display = display(containing: frontWindow.center) {
+           let display = display(containing: frontWindow.center, in: availableDisplays) {
             return display
         }
 
         if let mouseLocation = CGEvent(source: nil)?.location,
-           let display = display(containing: mouseLocation) {
+           let display = display(containing: mouseLocation, in: availableDisplays) {
             return display
         }
 
-        return displays().first
+        return availableDisplays.first
     }
 
-    private func display(containing point: CGPoint) -> DisplayInfo? {
-        displays().first { $0.frame.contains(point) }
+    private func display(containing point: CGPoint, in displays: [DisplayInfo]) -> DisplayInfo? {
+        displays.first { $0.frame.contains(point) }
     }
 
     private func displays() -> [DisplayInfo] {

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import LocusCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var isAccessibilityTrusted = false
@@ -16,16 +17,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var appActivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
     private var recentAppIDs: [String] = []
-    private var cycleCandidates: [CandidateApp] = []
-    private var cycleCandidateIDs: [String] = []
-    private var cycleSelectedID: String?
+    private var switcherState = SwitcherStateMachine()
     private var cycleDisplay: DisplayInfo?
     private var cycleSessionID = 0
     private var cycleResetWorkItem: DispatchWorkItem?
     private var pendingActivationWorkItem: DispatchWorkItem?
-    private var activationGeneration = 0
     private let cycleTimeout: TimeInterval = 30.0
     private let activationDelay: TimeInterval = 0.08
+    private let commandReleasePollInterval: TimeInterval = 0.016
+    private let commandReleaseTimeout: TimeInterval = 0.6
+    private let activationVerificationInterval: TimeInterval = 0.1
+    private let activationVerificationAttempts = 8
 
     var arePermissionsGranted: Bool {
         isAccessibilityTrusted && isEventListeningTrusted
@@ -96,6 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func syncKeyboardInterceptor() {
         guard arePermissionsGranted else {
+            cancelPendingActivation()
+            resetCycleSession()
             keyboardInterceptor?.stop()
             keyboardInterceptor = nil
             isKeyboardInterceptorRunning = false
@@ -134,17 +138,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func stepSwitcher(direction: SwitchDirection) {
-        if cycleDisplay == nil || cycleCandidates.isEmpty {
+        if !switcherState.isChoosing {
             cancelPendingActivation()
         }
 
         let display: DisplayInfo
-        let activeCandidates: [CandidateApp]
         let currentID = NSWorkspace.shared.frontmostApplication.flatMap(Self.appID)
 
-        if let sessionDisplay = cycleDisplay, !cycleCandidates.isEmpty {
+        if let sessionDisplay = cycleDisplay, switcherState.isChoosing {
             display = sessionDisplay
-            activeCandidates = cycleCandidates
         } else {
             guard let (activeDisplay, candidates) = currentCandidates() else {
                 Diagnostics.log("Locus: no candidate display found")
@@ -159,27 +161,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
 
             display = activeDisplay
-            activeCandidates = candidatesForCycle(orderedCandidates, currentID: currentID)
+            _ = switcherState.startCycle(candidates: orderedCandidates, currentID: currentID)
             cycleDisplay = activeDisplay
             cycleSessionID += 1
-            Diagnostics.log("Locus cycle start session=\(cycleSessionID) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) display=\(activeDisplay.name) candidates=\(candidateSummary(activeCandidates))")
+            Diagnostics.log("Locus cycle start session=\(cycleSessionID) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) display=\(activeDisplay.name) candidates=\(candidateSummary(switcherState.candidates))")
         }
 
-        let selectedID = cycleSelectedID ?? currentID
-        let selectedIndex = selectedID.flatMap { id in
-            activeCandidates.firstIndex { $0.id == id }
+        guard let target = switcherState.step(direction: direction, currentID: currentID) else {
+            resetCycleSession()
+            return
         }
 
-        let targetIndex: Int
-        switch direction {
-        case .forward:
-            targetIndex = selectedIndex.map { ($0 + 1) % activeCandidates.count } ?? 0
-        case .backward:
-            targetIndex = selectedIndex.map { ($0 - 1 + activeCandidates.count) % activeCandidates.count } ?? activeCandidates.count - 1
-        }
-
-        let target = activeCandidates[targetIndex]
-        cycleSelectedID = target.id
         scheduleCycleReset()
         showOverlay(on: display)
         lastDumpSummary = "Selected \(target.name)"
@@ -187,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func commitSwitcher() {
-        guard let target = selectedCandidate() else {
+        guard let target = switcherState.selectedCandidate() else {
             Diagnostics.log("Locus cycle commit session=\(cycleSessionID) target=nil")
             resetCycleSession()
             return
@@ -201,11 +193,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func cancelSwitcher() {
         Diagnostics.log("Locus cycle cancel session=\(cycleSessionID)")
+        cancelPendingActivation()
         resetCycleSession()
     }
 
     private func hideSelectedApp() {
-        guard let target = selectedCandidate(),
+        guard let target = switcherState.selectedCandidate(),
               let app = NSRunningApplication(processIdentifier: target.pid) else {
             resetCycleSession()
             return
@@ -217,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func quitSelectedApp() {
-        guard let target = selectedCandidate(),
+        guard let target = switcherState.selectedCandidate(),
               let app = NSRunningApplication(processIdentifier: target.pid) else {
             resetCycleSession()
             return
@@ -229,11 +222,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func selectCandidate(_ id: String) {
-        guard cycleCandidates.contains(where: { $0.id == id }) else {
+        guard switcherState.selectCandidate(id) else {
             return
         }
 
-        cycleSelectedID = id
         scheduleCycleReset()
         Diagnostics.log("Locus cycle mouse-select session=\(cycleSessionID) selectedID=\(id)")
         if let cycleDisplay {
@@ -241,65 +233,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func candidatesForCycle(_ candidates: [CandidateApp], currentID: String?) -> [CandidateApp] {
-        let currentIDs = candidates.map(\.id)
-        let canReuseCycle = !cycleCandidateIDs.isEmpty && Set(cycleCandidateIDs) == Set(currentIDs)
-
-        if canReuseCycle {
-            let candidateByID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
-            let frozenCandidates = cycleCandidateIDs.compactMap { candidateByID[$0] }
-            if frozenCandidates.count > 1 {
-                cycleCandidates = frozenCandidates
-                return frozenCandidates
-            }
-        }
-
-        cycleCandidates = candidates
-        cycleCandidateIDs = currentIDs
-        cycleSelectedID = currentID.flatMap { id in
-            currentIDs.contains(id) ? id : nil
-        }
-        return candidates
-    }
-
-    private func selectedCandidate() -> CandidateApp? {
-        guard let selectedID = cycleSelectedID else {
-            return nil
-        }
-        return cycleCandidates.first { $0.id == selectedID }
-    }
-
     private func removeSelectedCandidate() {
-        guard let selectedID = cycleSelectedID,
-              let removedIndex = cycleCandidates.firstIndex(where: { $0.id == selectedID }) else {
+        let result = switcherState.removeSelectedCandidate()
+        guard result == .selectedNext, let cycleDisplay else {
             resetCycleSession()
             return
         }
 
-        cycleCandidates.remove(at: removedIndex)
-        cycleCandidateIDs = cycleCandidates.map(\.id)
-
-        guard cycleCandidates.count > 1, let cycleDisplay else {
-            resetCycleSession()
-            return
-        }
-
-        let nextIndex = min(removedIndex, cycleCandidates.count - 1)
-        cycleSelectedID = cycleCandidates[nextIndex].id
         scheduleCycleReset()
         showOverlay(on: cycleDisplay)
     }
 
     private func showOverlay(on display: DisplayInfo) {
         overlayController.show(
-            candidates: cycleCandidates,
-            selectedID: cycleSelectedID,
+            candidates: switcherState.candidates,
+            selectedID: switcherState.selectedID,
             on: display,
             onSelect: { [weak self] id in
                 self?.selectCandidate(id)
             },
             onCommit: { [weak self] in
-                self?.commitSwitcher()
+                guard let self else {
+                    return
+                }
+                self.keyboardInterceptor?.finishExternalCommit()
+                self.commitSwitcher()
             }
         )
     }
@@ -315,21 +273,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func scheduleActivation(_ target: CandidateApp) {
         cancelPendingActivation()
-        activationGeneration += 1
-        let generation = activationGeneration
+        let generation = switcherState.beginActivation()
+        let deadline = Date().addingTimeInterval(commandReleaseTimeout)
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.activationGeneration == generation else {
+            guard let self, self.switcherState.isCurrentActivation(generation) else {
                 return
             }
-            self.pendingActivationWorkItem = nil
-            self.activate(target, generation: generation)
+            self.activateWhenCommandIsReleased(target, generation: generation, deadline: deadline)
         }
         pendingActivationWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + activationDelay, execute: work)
     }
 
+    private func activateWhenCommandIsReleased(_ target: CandidateApp, generation: Int, deadline: Date) {
+        guard switcherState.isCurrentActivation(generation) else {
+            return
+        }
+
+        if Self.isCommandDown, Date() < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + commandReleasePollInterval) { [weak self] in
+                self?.activateWhenCommandIsReleased(target, generation: generation, deadline: deadline)
+            }
+            return
+        }
+
+        pendingActivationWorkItem = nil
+        guard switcherState.markActivating(generation: generation) else {
+            return
+        }
+        activate(target, generation: generation, useAllWindows: false)
+    }
+
     private func cancelPendingActivation() {
-        activationGeneration += 1
+        switcherState.cancelActivation()
         pendingActivationWorkItem?.cancel()
         pendingActivationWorkItem = nil
     }
@@ -338,9 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         cycleResetWorkItem?.cancel()
         cycleResetWorkItem = nil
         overlayController.hide()
-        cycleCandidates = []
-        cycleCandidateIDs = []
-        cycleSelectedID = nil
+        switcherState.resetCycle()
         cycleDisplay = nil
     }
 
@@ -353,44 +327,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func ordered(_ candidates: [CandidateApp]) -> [CandidateApp] {
-        candidates.enumerated().sorted { lhs, rhs in
-            let lhsRank = recentAppIDs.firstIndex(of: lhs.element.id) ?? Int.max
-            let rhsRank = recentAppIDs.firstIndex(of: rhs.element.id) ?? Int.max
-
-            if lhsRank != rhsRank {
-                return lhsRank < rhsRank
-            }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+        SwitcherStateMachine.ordered(candidates, recentIDs: recentAppIDs)
     }
 
-    private func activate(_ candidate: CandidateApp, generation: Int) {
+    private func activate(_ candidate: CandidateApp, generation: Int, useAllWindows: Bool) {
+        guard switcherState.isCurrentActivation(generation) else {
+            return
+        }
+
         guard let app = NSRunningApplication(processIdentifier: candidate.pid) else {
+            lastDumpSummary = "Switch failed: \(candidate.name)"
+            _ = switcherState.finishActivation(generation: generation)
+            Diagnostics.log("Locus activation failed target=\(candidate.name) reason=missing-process expectedPID=\(candidate.pid)")
             return
         }
         let before = NSWorkspace.shared.frontmostApplication
-        let commandDown = CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
+        let commandDown = Self.isCommandDown
         let secureInput = IsSecureEventInputEnabled()
-        let result = windowActivator.activate(candidate, app: app)
+        let result = windowActivator.activate(candidate, app: app, activateAllWindows: useAllWindows)
         let immediate = NSWorkspace.shared.frontmostApplication
-        Diagnostics.log("Locus activation target=\(candidate.name) targetID=\(candidate.id) locusPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) commandDown=\(commandDown) secureInput=\(secureInput) matchedAX=\(result.matchedAXWindow) focusBefore=\(result.focusedBeforeActivation) unhide=\(result.appUnhidden) axFrontmost=\(result.axFrontmost) axFocusedApp=\(result.axFocusedApplication) activate=\(result.appActivated) focusAfter=\(result.focusedAfterActivation) frontmostBefore=\(Self.describe(before)) frontmostImmediate=\(Self.describe(immediate))")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, self.activationGeneration == generation else {
-                return
-            }
-            let after = NSWorkspace.shared.frontmostApplication
-            Diagnostics.log("Locus activation after target=\(candidate.name) frontmostAfter=\(Self.describe(after))")
-            if after?.processIdentifier == candidate.pid {
-                self.record(app)
-                self.lastDumpSummary = "Switched to \(candidate.name)"
-            } else {
-                self.lastDumpSummary = "Switch failed: \(candidate.name)"
-                Diagnostics.log("Locus activation failed target=\(candidate.name) expectedPID=\(candidate.pid)")
-            }
-        }
+        Diagnostics.log("Locus activation target=\(candidate.name) targetID=\(candidate.id) allWindows=\(useAllWindows) locusPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) commandDown=\(commandDown) secureInput=\(secureInput) matchedAX=\(result.matchedAXWindow) focusBefore=\(result.focusedBeforeActivation) unhide=\(result.appUnhidden) axFrontmost=\(result.axFrontmost) axFocusedApp=\(result.axFocusedApplication) activate=\(result.appActivated) focusAfter=\(result.focusedAfterActivation) frontmostBefore=\(Self.describe(before)) frontmostImmediate=\(Self.describe(immediate))")
+        verifyActivation(candidate, app: app, generation: generation, remainingAttempts: activationVerificationAttempts, canRetryWithAllWindows: !useAllWindows)
         if !result.didTargetWindow {
             Diagnostics.log("Locus: no focused AX window match for \(candidate.name)")
         }
+    }
+
+    private func verifyActivation(
+        _ candidate: CandidateApp,
+        app: NSRunningApplication,
+        generation: Int,
+        remainingAttempts: Int,
+        canRetryWithAllWindows: Bool
+    ) {
+        guard switcherState.isCurrentActivation(generation) else {
+            return
+        }
+
+        let after = NSWorkspace.shared.frontmostApplication
+        Diagnostics.log("Locus activation check target=\(candidate.name) remaining=\(remainingAttempts) frontmost=\(Self.describe(after))")
+        if after?.processIdentifier == candidate.pid {
+            _ = switcherState.finishActivation(generation: generation)
+            record(app)
+            lastDumpSummary = "Switched to \(candidate.name)"
+            return
+        }
+
+        if remainingAttempts > 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + activationVerificationInterval) { [weak self] in
+                self?.verifyActivation(
+                    candidate,
+                    app: app,
+                    generation: generation,
+                    remainingAttempts: remainingAttempts - 1,
+                    canRetryWithAllWindows: canRetryWithAllWindows
+                )
+            }
+            return
+        }
+
+        if canRetryWithAllWindows && !Self.isCommandDown {
+            Diagnostics.log("Locus activation retry target=\(candidate.name) mode=allWindows")
+            activate(candidate, generation: generation, useAllWindows: true)
+            return
+        }
+
+        lastDumpSummary = "Switch failed: \(candidate.name)"
+        _ = switcherState.finishActivation(generation: generation)
+        Diagnostics.log("Locus activation failed target=\(candidate.name) expectedPID=\(candidate.pid)")
     }
 
     private func startAppActivationObserver() {
@@ -429,6 +433,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return bundleID
         }
         return "pid:\(app.processIdentifier)"
+    }
+
+    private static var isCommandDown: Bool {
+        CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
     }
 
     private static func describe(_ rect: CGRect) -> String {
