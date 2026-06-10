@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var cycleDisplay: DisplayInfo?
     private var cycleSessionID = 0
     private var cycleResetWorkItem: DispatchWorkItem?
+    private var pendingActivationWorkItem: DispatchWorkItem?
+    private var activationGeneration = 0
     private let cycleTimeout: TimeInterval = 30.0
     private let activationDelay: TimeInterval = 0.08
 
@@ -31,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let didSetPolicy = NSApplication.shared.setActivationPolicy(.accessory)
-        print("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
+        Diagnostics.log("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
 
         refreshPermissionState()
         requestPermissions()
@@ -45,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        cancelPendingActivation()
         resetCycleSession()
         keyboardInterceptor?.stop()
         if let appActivationObserver {
@@ -131,6 +134,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func stepSwitcher(direction: SwitchDirection) {
+        if cycleDisplay == nil || cycleCandidates.isEmpty {
+            cancelPendingActivation()
+        }
+
         let display: DisplayInfo
         let activeCandidates: [CandidateApp]
         let currentID = NSWorkspace.shared.frontmostApplication.flatMap(Self.appID)
@@ -140,13 +147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             activeCandidates = cycleCandidates
         } else {
             guard let (activeDisplay, candidates) = currentCandidates() else {
-                print("Locus: no candidate display found")
+                Diagnostics.log("Locus: no candidate display found")
                 return
             }
 
             let orderedCandidates = ordered(candidates)
             guard orderedCandidates.count > 1 else {
-                print("Locus: not enough candidates to switch")
+                Diagnostics.log("Locus: not enough candidates to switch")
                 resetCycleSession()
                 return
             }
@@ -155,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             activeCandidates = candidatesForCycle(orderedCandidates, currentID: currentID)
             cycleDisplay = activeDisplay
             cycleSessionID += 1
-            print("Locus cycle start session=\(cycleSessionID) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) display=\(activeDisplay.name) candidates=\(candidateSummary(activeCandidates))")
+            Diagnostics.log("Locus cycle start session=\(cycleSessionID) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) display=\(activeDisplay.name) candidates=\(candidateSummary(activeCandidates))")
         }
 
         let selectedID = cycleSelectedID ?? currentID
@@ -176,26 +183,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         scheduleCycleReset()
         showOverlay(on: display)
         lastDumpSummary = "Selected \(target.name)"
-        print("Locus cycle step session=\(cycleSessionID) direction=\(Self.describe(direction)) selected=\(target.name) selectedID=\(target.id)")
+        Diagnostics.log("Locus cycle step session=\(cycleSessionID) direction=\(Self.describe(direction)) selected=\(target.name) selectedID=\(target.id)")
     }
 
     private func commitSwitcher() {
         guard let target = selectedCandidate() else {
-            print("Locus cycle commit session=\(cycleSessionID) target=nil")
+            Diagnostics.log("Locus cycle commit session=\(cycleSessionID) target=nil")
             resetCycleSession()
             return
         }
 
-        print("Locus cycle commit session=\(cycleSessionID) target=\(target.name) targetID=\(target.id) frontmostBefore=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
-        lastDumpSummary = "Switched to \(target.name)"
+        Diagnostics.log("Locus cycle commit session=\(cycleSessionID) target=\(target.name) targetID=\(target.id) frontmostBefore=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
+        lastDumpSummary = "Switching to \(target.name)"
         resetCycleSession()
-        DispatchQueue.main.asyncAfter(deadline: .now() + activationDelay) { [weak self] in
-            self?.activate(target)
-        }
+        scheduleActivation(target)
     }
 
     private func cancelSwitcher() {
-        print("Locus cycle cancel session=\(cycleSessionID)")
+        Diagnostics.log("Locus cycle cancel session=\(cycleSessionID)")
         resetCycleSession()
     }
 
@@ -207,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         _ = app.hide()
-        print("Locus cycle hide session=\(cycleSessionID) target=\(target.name) targetID=\(target.id)")
+        Diagnostics.log("Locus cycle hide session=\(cycleSessionID) target=\(target.name) targetID=\(target.id)")
         removeSelectedCandidate()
     }
 
@@ -219,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         _ = app.terminate()
-        print("Locus cycle quit session=\(cycleSessionID) target=\(target.name) targetID=\(target.id)")
+        Diagnostics.log("Locus cycle quit session=\(cycleSessionID) target=\(target.name) targetID=\(target.id)")
         removeSelectedCandidate()
     }
 
@@ -230,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         cycleSelectedID = id
         scheduleCycleReset()
-        print("Locus cycle mouse-select session=\(cycleSessionID) selectedID=\(id)")
+        Diagnostics.log("Locus cycle mouse-select session=\(cycleSessionID) selectedID=\(id)")
         if let cycleDisplay {
             showOverlay(on: cycleDisplay)
         }
@@ -308,6 +313,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + cycleTimeout, execute: work)
     }
 
+    private func scheduleActivation(_ target: CandidateApp) {
+        cancelPendingActivation()
+        activationGeneration += 1
+        let generation = activationGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.activationGeneration == generation else {
+                return
+            }
+            self.pendingActivationWorkItem = nil
+            self.activate(target, generation: generation)
+        }
+        pendingActivationWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + activationDelay, execute: work)
+    }
+
+    private func cancelPendingActivation() {
+        activationGeneration += 1
+        pendingActivationWorkItem?.cancel()
+        pendingActivationWorkItem = nil
+    }
+
     private func resetCycleSession() {
         cycleResetWorkItem?.cancel()
         cycleResetWorkItem = nil
@@ -338,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }.map(\.element)
     }
 
-    private func activate(_ candidate: CandidateApp) {
+    private func activate(_ candidate: CandidateApp, generation: Int) {
         guard let app = NSRunningApplication(processIdentifier: candidate.pid) else {
             return
         }
@@ -347,18 +373,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let secureInput = IsSecureEventInputEnabled()
         let result = windowActivator.activate(candidate, app: app)
         let immediate = NSWorkspace.shared.frontmostApplication
-        print("Locus activation target=\(candidate.name) targetID=\(candidate.id) locusPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) commandDown=\(commandDown) secureInput=\(secureInput) matchedAX=\(result.matchedAXWindow) focusBefore=\(result.focusedBeforeActivation) unhide=\(result.appUnhidden) axFrontmost=\(result.axFrontmost) axFocusedApp=\(result.axFocusedApplication) activate=\(result.appActivated) focusAfter=\(result.focusedAfterActivation) frontmostBefore=\(Self.describe(before)) frontmostImmediate=\(Self.describe(immediate))")
+        Diagnostics.log("Locus activation target=\(candidate.name) targetID=\(candidate.id) locusPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) commandDown=\(commandDown) secureInput=\(secureInput) matchedAX=\(result.matchedAXWindow) focusBefore=\(result.focusedBeforeActivation) unhide=\(result.appUnhidden) axFrontmost=\(result.axFrontmost) axFocusedApp=\(result.axFocusedApplication) activate=\(result.appActivated) focusAfter=\(result.focusedAfterActivation) frontmostBefore=\(Self.describe(before)) frontmostImmediate=\(Self.describe(immediate))")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.activationGeneration == generation else {
+                return
+            }
             let after = NSWorkspace.shared.frontmostApplication
-            print("Locus activation after target=\(candidate.name) frontmostAfter=\(Self.describe(after))")
+            Diagnostics.log("Locus activation after target=\(candidate.name) frontmostAfter=\(Self.describe(after))")
             if after?.processIdentifier == candidate.pid {
-                self?.record(app)
+                self.record(app)
+                self.lastDumpSummary = "Switched to \(candidate.name)"
             } else {
-                print("Locus activation failed target=\(candidate.name) expectedPID=\(candidate.pid)")
+                self.lastDumpSummary = "Switch failed: \(candidate.name)"
+                Diagnostics.log("Locus activation failed target=\(candidate.name) expectedPID=\(candidate.pid)")
             }
         }
         if !result.didTargetWindow {
-            print("Locus: no focused AX window match for \(candidate.name)")
+            Diagnostics.log("Locus: no focused AX window match for \(candidate.name)")
         }
     }
 

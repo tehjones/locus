@@ -207,14 +207,14 @@ final class KeyboardInterceptor {
         isSwitching = true
         startCommandReleaseMonitor()
         if !wasSwitching {
-            print("Locus key switching began")
+            Diagnostics.log("Locus key switching began")
         }
     }
 
     private func cancelSwitching() {
         isSwitching = false
         stopCommandReleaseMonitor()
-        print("Locus key cancel")
+        Diagnostics.log("Locus key cancel")
         DispatchQueue.main.async { [onCancel] in
             onCancel()
         }
@@ -227,7 +227,7 @@ final class KeyboardInterceptor {
 
         isSwitching = false
         stopCommandReleaseMonitor()
-        print("Locus key commit reason=\(reason)")
+        Diagnostics.log("Locus key commit reason=\(reason)")
         DispatchQueue.main.async { [onCommit] in
             onCommit()
         }

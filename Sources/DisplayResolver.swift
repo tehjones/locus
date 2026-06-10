@@ -12,14 +12,14 @@ struct DisplayInfo: Identifiable {
 final class DisplayResolver {
     func activeDisplay(from windows: [WindowInfo]) -> DisplayInfo? {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           let frontWindow = windows.first(where: { $0.pid == pid && $0.isNormalAppWindow }),
-           let display = display(containing: frontWindow.center) {
+           let focusedWindowCenter = focusedWindowCenter(for: pid),
+           let display = display(containing: focusedWindowCenter) {
             return display
         }
 
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           let focusedWindowCenter = focusedWindowCenter(for: pid),
-           let display = display(containing: focusedWindowCenter) {
+           let frontWindow = windows.first(where: { $0.pid == pid && $0.isNormalAppWindow }),
+           let display = display(containing: frontWindow.center) {
             return display
         }
 

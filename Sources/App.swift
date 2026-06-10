@@ -53,7 +53,11 @@ struct MenuContent: View {
                     attributes: [.font: NSFont.systemFont(ofSize: 11)]
                 ),
             ])
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            if #available(macOS 14.0, *) {
+                NSApplication.shared.activate()
+            } else {
+                NSRunningApplication.current.activate(options: [])
+            }
         }
 
         Button("Quit") {

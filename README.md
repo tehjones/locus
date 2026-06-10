@@ -14,6 +14,15 @@ swift build
 
 ## Run
 
+For the normal app runtime, build the app bundle and launch `Locus.app`:
+
+```sh
+./bundle.sh
+open Locus.app
+```
+
+For terminal diagnostics, run the SwiftPM executable:
+
 ```sh
 swift run Locus
 ```
@@ -23,6 +32,12 @@ replace `Cmd+Tab`.
 
 Use the menu bar item to run `Dump Active Display Windows`, then check the
 process output.
+
+Set `LOCUS_DEBUG=1` when running from a terminal to enable switcher diagnostics:
+
+```sh
+LOCUS_DEBUG=1 swift run Locus
+```
 
 ## Shortcuts
 

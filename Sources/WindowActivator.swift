@@ -32,7 +32,7 @@ final class WindowActivator {
             focusedBeforeActivation = focus(targetWindow, appElement: appElement)
         }
 
-        let appActivated = app.activate(options: [.activateAllWindows])
+        let appActivated = app.activate(options: [])
 
         var focusedAfterActivation = false
         if let targetWindow {
