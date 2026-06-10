@@ -15,10 +15,18 @@ struct MenuContent: View {
     @ObservedObject var appDelegate: AppDelegate
 
     var body: some View {
-        Button(appDelegate.isAccessibilityTrusted ? "Accessibility: Granted" : "Accessibility: Not Granted") {
-            appDelegate.requestAccessibilityPermission()
+        Button(appDelegate.arePermissionsGranted ? "Permissions: Granted" : "Request Permissions") {
+            appDelegate.requestPermissions()
         }
-        .disabled(appDelegate.isAccessibilityTrusted)
+        .disabled(appDelegate.arePermissionsGranted)
+
+        Text(appDelegate.isAccessibilityTrusted ? "Accessibility: Granted" : "Accessibility: Not Granted")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        Text(appDelegate.isEventListeningTrusted ? "Input Monitoring: Granted" : "Input Monitoring: Not Granted")
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
         Divider()
 

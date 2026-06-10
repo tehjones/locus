@@ -10,24 +10,35 @@ enum SwitchDirection {
 final class KeyboardInterceptor {
     private static let tabKeyCode: CGKeyCode = 0x30
     private static let escapeKeyCode: CGKeyCode = 0x35
+    private static let hKeyCode: CGKeyCode = 0x04
+    private static let qKeyCode: CGKeyCode = 0x0C
+    private static let leftArrowKeyCode: CGKeyCode = 0x7B
+    private static let rightArrowKeyCode: CGKeyCode = 0x7C
 
     private let onStep: (SwitchDirection) -> Void
     private let onCommit: () -> Void
     private let onCancel: () -> Void
+    private let onHide: () -> Void
+    private let onQuit: () -> Void
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var retainedSelf: Unmanaged<KeyboardInterceptor>?
+    private var commandReleaseMonitor: DispatchSourceTimer?
     private var isSwitching = false
     private(set) var isRunning = false
 
     init(
         onStep: @escaping (SwitchDirection) -> Void,
         onCommit: @escaping () -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onHide: @escaping () -> Void,
+        onQuit: @escaping () -> Void
     ) {
         self.onStep = onStep
         self.onCommit = onCommit
         self.onCancel = onCancel
+        self.onHide = onHide
+        self.onQuit = onQuit
     }
 
     deinit {
@@ -61,11 +72,17 @@ final class KeyboardInterceptor {
             return false
         }
 
-        eventTap = tap
-        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        if let runLoopSource {
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            retained.release()
+            retainedSelf = nil
+            isRunning = false
+            return false
         }
+
+        eventTap = tap
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         isRunning = true
         return true
@@ -75,6 +92,7 @@ final class KeyboardInterceptor {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }
+        stopCommandReleaseMonitor()
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
         }
@@ -88,6 +106,7 @@ final class KeyboardInterceptor {
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             isSwitching = false
+            stopCommandReleaseMonitor()
             if AXIsProcessTrusted(), let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
@@ -111,10 +130,41 @@ final class KeyboardInterceptor {
             return Unmanaged.passUnretained(event)
         }
 
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
         if isSwitching, keyCode == Self.escapeKeyCode {
-            isSwitching = false
-            DispatchQueue.main.async { [onCancel] in
-                onCancel()
+            cancelSwitching()
+            return nil
+        }
+
+        if isSwitching, keyCode == Self.hKeyCode {
+            if !isRepeat {
+                DispatchQueue.main.async { [onHide] in
+                    onHide()
+                }
+            }
+            return nil
+        }
+
+        if isSwitching, keyCode == Self.qKeyCode {
+            if !isRepeat {
+                DispatchQueue.main.async { [onQuit] in
+                    onQuit()
+                }
+            }
+            return nil
+        }
+
+        if isSwitching, keyCode == Self.leftArrowKeyCode {
+            DispatchQueue.main.async { [onStep] in
+                onStep(.backward)
+            }
+            return nil
+        }
+
+        if isSwitching, keyCode == Self.rightArrowKeyCode {
+            DispatchQueue.main.async { [onStep] in
+                onStep(.forward)
             }
             return nil
         }
@@ -131,7 +181,7 @@ final class KeyboardInterceptor {
         }
 
         let direction: SwitchDirection = flags.contains(.maskShift) ? .backward : .forward
-        isSwitching = true
+        beginSwitching()
         DispatchQueue.main.async { [onStep] in
             onStep(direction)
         }
@@ -146,12 +196,60 @@ final class KeyboardInterceptor {
 
         let flags = event.flags
         if !flags.contains(.maskCommand) {
-            isSwitching = false
-            DispatchQueue.main.async { [onCommit] in
-                onCommit()
-            }
+            commitSwitching()
         }
 
         return Unmanaged.passUnretained(event)
+    }
+
+    private func beginSwitching() {
+        isSwitching = true
+        startCommandReleaseMonitor()
+    }
+
+    private func cancelSwitching() {
+        isSwitching = false
+        stopCommandReleaseMonitor()
+        DispatchQueue.main.async { [onCancel] in
+            onCancel()
+        }
+    }
+
+    private func commitSwitching() {
+        guard isSwitching else {
+            return
+        }
+
+        isSwitching = false
+        stopCommandReleaseMonitor()
+        DispatchQueue.main.async { [onCommit] in
+            onCommit()
+        }
+    }
+
+    private func startCommandReleaseMonitor() {
+        guard commandReleaseMonitor == nil else {
+            return
+        }
+
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.isSwitching else {
+                return
+            }
+
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            if !flags.contains(.maskCommand) {
+                self.commitSwitching()
+            }
+        }
+        commandReleaseMonitor = timer
+        timer.resume()
+    }
+
+    private func stopCommandReleaseMonitor() {
+        commandReleaseMonitor?.cancel()
+        commandReleaseMonitor = nil
     }
 }

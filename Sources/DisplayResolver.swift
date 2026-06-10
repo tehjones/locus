@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 
 struct DisplayInfo: Identifiable {
@@ -13,6 +14,12 @@ final class DisplayResolver {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            let frontWindow = windows.first(where: { $0.pid == pid && $0.isNormalAppWindow }),
            let display = display(containing: frontWindow.center) {
+            return display
+        }
+
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           let focusedWindowCenter = focusedWindowCenter(for: pid),
+           let display = display(containing: focusedWindowCenter) {
             return display
         }
 
@@ -56,5 +63,62 @@ final class DisplayResolver {
             }
             return number.uint32Value == id
         }
+    }
+
+    private func focusedWindowCenter(for pid: pid_t) -> CGPoint? {
+        let appElement = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let rawValue = value,
+              CFGetTypeID(rawValue) == AXUIElementGetTypeID() else {
+            return nil
+        }
+
+        let window = rawValue as! AXUIElement
+        guard let position = pointAttribute(kAXPositionAttribute as CFString, from: window),
+              let size = sizeAttribute(kAXSizeAttribute as CFString, from: window) else {
+            return nil
+        }
+
+        return CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+    }
+
+    private func pointAttribute(_ attribute: CFString, from element: AXUIElement) -> CGPoint? {
+        guard let value = axValue(attribute, from: element, expectedType: .cgPoint) else {
+            return nil
+        }
+
+        var point = CGPoint.zero
+        guard AXValueGetValue(value, .cgPoint, &point) else {
+            return nil
+        }
+        return point
+    }
+
+    private func sizeAttribute(_ attribute: CFString, from element: AXUIElement) -> CGSize? {
+        guard let value = axValue(attribute, from: element, expectedType: .cgSize) else {
+            return nil
+        }
+
+        var size = CGSize.zero
+        guard AXValueGetValue(value, .cgSize, &size) else {
+            return nil
+        }
+        return size
+    }
+
+    private func axValue(_ attribute: CFString, from element: AXUIElement, expectedType: AXValueType) -> AXValue? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
+              let rawValue = value,
+              CFGetTypeID(rawValue) == AXValueGetTypeID() else {
+            return nil
+        }
+
+        let axValue = rawValue as! AXValue
+        guard AXValueGetType(axValue) == expectedType else {
+            return nil
+        }
+        return axValue
     }
 }

@@ -42,6 +42,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
 </plist>
 EOF
 
+codesign --force --sign - "$APP_DIR"
+
 echo "Built $APP_DIR version $VERSION ($BUILD_NUMBER)"
 echo ""
 echo "To install:"

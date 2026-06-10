@@ -18,6 +18,9 @@ swift build
 swift run Locus
 ```
 
+Locus needs both Accessibility and Input Monitoring permission before it can
+replace `Cmd+Tab`.
+
 Use the menu bar item to run `Dump Active Display Windows`, then check the
 process output.
 
@@ -25,5 +28,9 @@ process output.
 
 - `Cmd+Tab`: open the switcher or move forward.
 - `Cmd+Shift+Tab`: move backward.
+- Left/right arrows: move backward or forward while the switcher is open.
+- Click an item: switch to that app.
+- `H`: hide the selected app.
+- `Q`: quit the selected app.
 - Release `Cmd`: switch to the selected app.
 - `Esc`: cancel.

@@ -9,19 +9,32 @@ struct SwitcherOverlayItem: Identifiable {
 
 final class SwitcherOverlayController {
     private var panel: NSPanel?
+    private var hostingView: NSHostingView<SwitcherOverlayView>?
+    private var itemCache: [String: SwitcherOverlayItem] = [:]
 
-    func show(candidates: [CandidateApp], selectedID: String?, on display: DisplayInfo) {
-        let items = candidates.map { candidate in
-            SwitcherOverlayItem(
-                id: candidate.id,
-                name: candidate.name,
-                icon: icon(for: candidate)
-            )
-        }
+    func show(
+        candidates: [CandidateApp],
+        selectedID: String?,
+        on display: DisplayInfo,
+        onSelect: @escaping (String) -> Void,
+        onCommit: @escaping () -> Void
+    ) {
+        let items = candidates.map { item(for: $0) }
 
-        let content = SwitcherOverlayView(items: items, selectedID: selectedID)
+        let content = SwitcherOverlayView(
+            items: items,
+            selectedID: selectedID,
+            onSelect: onSelect,
+            onCommit: onCommit
+        )
         let panel = panel ?? makePanel()
-        panel.contentView = NSHostingView(rootView: content)
+        if let hostingView {
+            hostingView.rootView = content
+        } else {
+            let hostingView = NSHostingView(rootView: content)
+            panel.contentView = hostingView
+            self.hostingView = hostingView
+        }
         panel.setFrame(frame(for: items.count, on: display), display: true)
         panel.orderFrontRegardless()
         self.panel = panel
@@ -59,6 +72,20 @@ final class SwitcherOverlayController {
         )
     }
 
+    private func item(for candidate: CandidateApp) -> SwitcherOverlayItem {
+        if let cached = itemCache[candidate.id], cached.name == candidate.name {
+            return cached
+        }
+
+        let item = SwitcherOverlayItem(
+            id: candidate.id,
+            name: candidate.name,
+            icon: icon(for: candidate)
+        )
+        itemCache[candidate.id] = item
+        return item
+    }
+
     private func icon(for candidate: CandidateApp) -> NSImage {
         if let bundleID = candidate.bundleID,
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
@@ -77,6 +104,8 @@ final class SwitcherOverlayController {
 struct SwitcherOverlayView: View {
     let items: [SwitcherOverlayItem]
     let selectedID: String?
+    let onSelect: (String) -> Void
+    let onCommit: () -> Void
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -101,6 +130,11 @@ struct SwitcherOverlayView: View {
                         .overlay {
                             RoundedRectangle(cornerRadius: 8)
                                 .stroke(item.id == selectedID ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 2)
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                        .onTapGesture {
+                            onSelect(item.id)
+                            onCommit()
                         }
                     }
                 }

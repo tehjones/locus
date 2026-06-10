@@ -3,6 +3,7 @@ import ApplicationServices
 
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var isAccessibilityTrusted = false
+    @Published var isEventListeningTrusted = false
     @Published var isKeyboardInterceptorRunning = false
     @Published var lastDumpSummary = "No dump yet"
 
@@ -17,17 +18,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var cycleCandidates: [CandidateApp] = []
     private var cycleCandidateIDs: [String] = []
     private var cycleSelectedID: String?
+    private var cycleDisplay: DisplayInfo?
     private var cycleResetWorkItem: DispatchWorkItem?
-    private let cycleTimeout: TimeInterval = 6.0
+    private let cycleTimeout: TimeInterval = 30.0
+
+    var arePermissionsGranted: Bool {
+        isAccessibilityTrusted && isEventListeningTrusted
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        refreshAccessibilityState()
-        requestAccessibilityPermission()
+        refreshPermissionState()
+        requestPermissions()
         recordFrontmostApp()
         startAppActivationObserver()
 
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.refreshAccessibilityState()
+            self?.refreshPermissionState()
         }
     }
 
@@ -40,9 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    func requestAccessibilityPermission() {
+    func requestPermissions() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         isAccessibilityTrusted = AXIsProcessTrustedWithOptions(options)
+        isEventListeningTrusted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
         syncKeyboardInterceptor()
     }
 
@@ -72,13 +79,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         lastDumpSummary = "\(orderedCandidates.count) apps on \(display.name)"
     }
 
-    private func refreshAccessibilityState() {
+    private func refreshPermissionState() {
         isAccessibilityTrusted = AXIsProcessTrusted()
+        isEventListeningTrusted = CGPreflightListenEventAccess()
         syncKeyboardInterceptor()
     }
 
     private func syncKeyboardInterceptor() {
-        guard isAccessibilityTrusted else {
+        guard arePermissionsGranted else {
             keyboardInterceptor?.stop()
             keyboardInterceptor = nil
             isKeyboardInterceptorRunning = false
@@ -99,6 +107,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             },
             onCancel: { [weak self] in
                 self?.cancelSwitcher()
+            },
+            onHide: { [weak self] in
+                self?.hideSelectedApp()
+            },
+            onQuit: { [weak self] in
+                self?.quitSelectedApp()
             }
         )
         if interceptor.start() {
@@ -106,48 +120,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             isKeyboardInterceptorRunning = true
         } else {
             isKeyboardInterceptorRunning = false
+            lastDumpSummary = "Shortcut inactive: event tap failed"
         }
     }
 
     private func stepSwitcher(direction: SwitchDirection) {
-        guard let (display, candidates) = currentCandidates() else {
-            print("Locus: no candidate display found")
-            return
-        }
-
-        let orderedCandidates = ordered(candidates)
-        guard orderedCandidates.count > 1 else {
-            print("Locus: not enough candidates to switch")
-            resetCycleSession()
-            return
-        }
-
+        let display: DisplayInfo
+        let activeCandidates: [CandidateApp]
         let currentID = NSWorkspace.shared.frontmostApplication.flatMap(Self.appID)
-        let cycleCandidates = candidatesForCycle(orderedCandidates, currentID: currentID)
+
+        if let sessionDisplay = cycleDisplay, !cycleCandidates.isEmpty {
+            display = sessionDisplay
+            activeCandidates = cycleCandidates
+        } else {
+            guard let (activeDisplay, candidates) = currentCandidates() else {
+                print("Locus: no candidate display found")
+                return
+            }
+
+            let orderedCandidates = ordered(candidates)
+            guard orderedCandidates.count > 1 else {
+                print("Locus: not enough candidates to switch")
+                resetCycleSession()
+                return
+            }
+
+            display = activeDisplay
+            activeCandidates = candidatesForCycle(orderedCandidates, currentID: currentID)
+            cycleDisplay = activeDisplay
+        }
+
         let selectedID = cycleSelectedID ?? currentID
         let selectedIndex = selectedID.flatMap { id in
-            cycleCandidates.firstIndex { $0.id == id }
+            activeCandidates.firstIndex { $0.id == id }
         }
 
         let targetIndex: Int
         switch direction {
         case .forward:
-            targetIndex = selectedIndex.map { ($0 + 1) % cycleCandidates.count } ?? 0
+            targetIndex = selectedIndex.map { ($0 + 1) % activeCandidates.count } ?? 0
         case .backward:
-            targetIndex = selectedIndex.map { ($0 - 1 + cycleCandidates.count) % cycleCandidates.count } ?? cycleCandidates.count - 1
+            targetIndex = selectedIndex.map { ($0 - 1 + activeCandidates.count) % activeCandidates.count } ?? activeCandidates.count - 1
         }
 
-        let target = cycleCandidates[targetIndex]
+        let target = activeCandidates[targetIndex]
         cycleSelectedID = target.id
         scheduleCycleReset()
-        overlayController.show(candidates: cycleCandidates, selectedID: target.id, on: display)
+        showOverlay(on: display)
         lastDumpSummary = "Selected \(target.name)"
         print("Locus test selection: \(target.name)")
     }
 
     private func commitSwitcher() {
-        guard let selectedID = cycleSelectedID,
-              let target = cycleCandidates.first(where: { $0.id == selectedID }) else {
+        guard let target = selectedCandidate() else {
             resetCycleSession()
             return
         }
@@ -161,6 +186,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private func cancelSwitcher() {
         print("Locus test switch cancelled")
         resetCycleSession()
+    }
+
+    private func hideSelectedApp() {
+        guard let target = selectedCandidate(),
+              let app = NSRunningApplication(processIdentifier: target.pid) else {
+            resetCycleSession()
+            return
+        }
+
+        _ = app.hide()
+        print("Locus test hide: \(target.name)")
+        removeSelectedCandidate()
+    }
+
+    private func quitSelectedApp() {
+        guard let target = selectedCandidate(),
+              let app = NSRunningApplication(processIdentifier: target.pid) else {
+            resetCycleSession()
+            return
+        }
+
+        _ = app.terminate()
+        print("Locus test quit: \(target.name)")
+        removeSelectedCandidate()
+    }
+
+    private func selectCandidate(_ id: String) {
+        guard cycleCandidates.contains(where: { $0.id == id }) else {
+            return
+        }
+
+        cycleSelectedID = id
+        scheduleCycleReset()
+        if let cycleDisplay {
+            showOverlay(on: cycleDisplay)
+        }
     }
 
     private func candidatesForCycle(_ candidates: [CandidateApp], currentID: String?) -> [CandidateApp] {
@@ -184,6 +245,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         return candidates
     }
 
+    private func selectedCandidate() -> CandidateApp? {
+        guard let selectedID = cycleSelectedID else {
+            return nil
+        }
+        return cycleCandidates.first { $0.id == selectedID }
+    }
+
+    private func removeSelectedCandidate() {
+        guard let selectedID = cycleSelectedID,
+              let removedIndex = cycleCandidates.firstIndex(where: { $0.id == selectedID }) else {
+            resetCycleSession()
+            return
+        }
+
+        cycleCandidates.remove(at: removedIndex)
+        cycleCandidateIDs = cycleCandidates.map(\.id)
+
+        guard cycleCandidates.count > 1, let cycleDisplay else {
+            resetCycleSession()
+            return
+        }
+
+        let nextIndex = min(removedIndex, cycleCandidates.count - 1)
+        cycleSelectedID = cycleCandidates[nextIndex].id
+        scheduleCycleReset()
+        showOverlay(on: cycleDisplay)
+    }
+
+    private func showOverlay(on display: DisplayInfo) {
+        overlayController.show(
+            candidates: cycleCandidates,
+            selectedID: cycleSelectedID,
+            on: display,
+            onSelect: { [weak self] id in
+                self?.selectCandidate(id)
+            },
+            onCommit: { [weak self] in
+                self?.commitSwitcher()
+            }
+        )
+    }
+
     private func scheduleCycleReset() {
         cycleResetWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -200,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         cycleCandidates = []
         cycleCandidateIDs = []
         cycleSelectedID = nil
+        cycleDisplay = nil
     }
 
     private func currentCandidates() -> (DisplayInfo, [CandidateApp])? {
@@ -226,7 +330,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard let app = NSRunningApplication(processIdentifier: candidate.pid) else {
             return
         }
-        windowActivator.activate(candidate, app: app)
+        if !windowActivator.activate(candidate, app: app) {
+            print("Locus: used generic activation for \(candidate.name); no focused AX window match")
+        }
         record(app)
     }
 

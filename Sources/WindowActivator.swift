@@ -4,21 +4,23 @@ import CoreGraphics
 import Foundation
 
 final class WindowActivator {
-    private let windowNumberAttribute = "AXWindowNumber" as CFString
-
-    func activate(_ candidate: CandidateApp, app: NSRunningApplication) {
+    @discardableResult
+    func activate(_ candidate: CandidateApp, app: NSRunningApplication) -> Bool {
         let appElement = AXUIElementCreateApplication(candidate.pid)
         let targetWindow = accessibilityWindow(for: candidate, appElement: appElement)
 
+        var didFocusWindow = false
         if let targetWindow {
-            focus(targetWindow, appElement: appElement)
+            didFocusWindow = focus(targetWindow, appElement: appElement)
         }
 
         app.activate(options: [.activateIgnoringOtherApps])
 
         if let targetWindow {
-            focus(targetWindow, appElement: appElement)
+            didFocusWindow = focus(targetWindow, appElement: appElement) || didFocusWindow
         }
+
+        return targetWindow != nil && didFocusWindow
     }
 
     private func accessibilityWindow(for candidate: CandidateApp, appElement: AXUIElement) -> AXUIElement? {
@@ -26,19 +28,13 @@ final class WindowActivator {
             return nil
         }
 
-        for target in candidate.windows {
-            if let exactMatch = windows.first(where: { windowNumber(for: $0) == target.id }) {
-                return exactMatch
-            }
-        }
-
-        if windows.count == 1 {
+        if windows.count == 1, candidate.windows.count == 1 {
             return windows[0]
         }
 
         let scoredWindows = windows.compactMap { window -> (AXUIElement, CGFloat)? in
             let scores = candidate.windows.compactMap { score(window, against: $0) }
-            guard let bestScore = scores.min(), bestScore < 24 else {
+            guard let bestScore = scores.min() else {
                 return nil
             }
             return (window, bestScore)
@@ -47,11 +43,13 @@ final class WindowActivator {
         return scoredWindows.min { $0.1 < $1.1 }?.0
     }
 
-    private func focus(_ window: AXUIElement, appElement: AXUIElement) {
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window)
-        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    private func focus(_ window: AXUIElement, appElement: AXUIElement) -> Bool {
+        var didFocus = false
+        didFocus = AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success || didFocus
+        didFocus = AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window) == .success || didFocus
+        didFocus = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue) == .success || didFocus
+        didFocus = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success || didFocus
+        return didFocus
     }
 
     private func windows(for appElement: AXUIElement) -> [AXUIElement]? {
@@ -59,19 +57,8 @@ final class WindowActivator {
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success else {
             return nil
         }
-        return value as? [AXUIElement]
-    }
 
-    private func windowNumber(for window: AXUIElement) -> CGWindowID? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, windowNumberAttribute, &value) == .success else {
-            return nil
-        }
-
-        if let value = value as? NSNumber {
-            return CGWindowID(value.uint32Value)
-        }
-        return nil
+        return (value as? [AXUIElement])?.filter(isVisibleWindow)
     }
 
     private func score(_ window: AXUIElement, against target: WindowInfo) -> CGFloat? {
@@ -79,22 +66,47 @@ final class WindowActivator {
             return nil
         }
 
-        let frameDelta =
-            abs(frame.origin.x - target.bounds.origin.x)
-            + abs(frame.origin.y - target.bounds.origin.y)
-            + abs(frame.width - target.bounds.width)
-            + abs(frame.height - target.bounds.height)
-
-        guard titleMatches(window, target: target) else {
-            return frameDelta + 500
+        let frameDelta = delta(frame, target.bounds)
+        if frameDelta < 24 {
+            return frameDelta + (titleMatches(window, target: target) ? 0 : 12)
         }
 
-        return frameDelta
+        if hasMatchingTitle(window, target: target) {
+            let sizeDelta = abs(frame.width - target.bounds.width) + abs(frame.height - target.bounds.height)
+            if sizeDelta < 8 {
+                return 100 + sizeDelta
+            }
+        }
+
+        return nil
+    }
+
+    private func isVisibleWindow(_ window: AXUIElement) -> Bool {
+        guard stringAttribute(kAXRoleAttribute as CFString, from: window) == (kAXWindowRole as String),
+              boolAttribute(kAXMinimizedAttribute as CFString, from: window) != true,
+              frame(for: window) != nil else {
+            return false
+        }
+        return true
+    }
+
+    private func delta(_ lhs: CGRect, _ rhs: CGRect) -> CGFloat {
+        abs(lhs.origin.x - rhs.origin.x)
+            + abs(lhs.origin.y - rhs.origin.y)
+            + abs(lhs.width - rhs.width)
+            + abs(lhs.height - rhs.height)
     }
 
     private func titleMatches(_ window: AXUIElement, target: WindowInfo) -> Bool {
-        guard let targetTitle = target.title, !targetTitle.isEmpty else {
+        guard target.title != nil else {
             return true
+        }
+        return hasMatchingTitle(window, target: target)
+    }
+
+    private func hasMatchingTitle(_ window: AXUIElement, target: WindowInfo) -> Bool {
+        guard let targetTitle = target.title, !targetTitle.isEmpty else {
+            return false
         }
         guard let title = stringAttribute(kAXTitleAttribute as CFString, from: window), !title.isEmpty else {
             return false
@@ -116,6 +128,14 @@ final class WindowActivator {
             return nil
         }
         return value as? String
+    }
+
+    private func boolAttribute(_ attribute: CFString, from element: AXUIElement) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
+            return nil
+        }
+        return value as? Bool
     }
 
     private func pointAttribute(_ attribute: CFString, from element: AXUIElement) -> CGPoint? {
