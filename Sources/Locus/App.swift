@@ -30,9 +30,15 @@ struct MenuContent: View {
 
         Divider()
 
-        Text(appDelegate.isKeyboardInterceptorRunning ? "Shortcut: Cmd+Tab" : "Shortcut inactive")
+        Text(appDelegate.shortcutStatus)
             .font(.caption)
             .foregroundStyle(.secondary)
+
+        if appDelegate.canRetryShortcutActivation {
+            Button("Retry Shortcut") {
+                appDelegate.retryShortcutActivation()
+            }
+        }
 
         Button("Dump Active Display Windows") {
             appDelegate.dumpActiveDisplayWindows()

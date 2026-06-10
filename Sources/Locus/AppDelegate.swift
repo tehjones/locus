@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var isAccessibilityTrusted = false
     @Published var isEventListeningTrusted = false
     @Published var isKeyboardInterceptorRunning = false
+    @Published var shortcutStatus = "Shortcut inactive"
+    @Published var canRetryShortcutActivation = false
     @Published var lastDumpSummary = "No dump yet"
 
     private let displayResolver = DisplayResolver()
@@ -16,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var keyboardInterceptor: KeyboardInterceptor?
     private var appActivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
+    private var didRequestPermissionsThisSession = false
+    private var eventTapStartAttempts = 0
     private var recentAppIDs: [String] = []
     private var switcherState = SwitcherStateMachine()
     private var cycleDisplay: DisplayInfo?
@@ -28,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let commandReleaseTimeout: TimeInterval = 0.6
     private let activationVerificationInterval: TimeInterval = 0.1
     private let activationVerificationAttempts = 8
+    private let maxEventTapStartAttempts = 12
 
     var arePermissionsGranted: Bool {
         isAccessibilityTrusted && isEventListeningTrusted
@@ -38,7 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Diagnostics.log("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
 
         refreshPermissionState()
-        requestPermissions()
+        if !arePermissionsGranted {
+            requestPermissions()
+        }
         recordFrontmostApp()
         startAppActivationObserver()
 
@@ -58,9 +65,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func requestPermissions() {
+        didRequestPermissionsThisSession = true
+        eventTapStartAttempts = 0
+        shortcutStatus = "Waiting for permissions..."
+        canRetryShortcutActivation = false
+
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         isAccessibilityTrusted = AXIsProcessTrustedWithOptions(options)
         isEventListeningTrusted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
+        syncKeyboardInterceptor()
+    }
+
+    func retryShortcutActivation() {
+        guard arePermissionsGranted else {
+            requestPermissions()
+            return
+        }
+
+        keyboardInterceptor?.stop()
+        keyboardInterceptor = nil
+        isKeyboardInterceptorRunning = false
+        eventTapStartAttempts = 0
+        canRetryShortcutActivation = false
+        shortcutStatus = "Activating shortcut..."
         syncKeyboardInterceptor()
     }
 
@@ -91,8 +118,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func refreshPermissionState() {
+        let hadPermissions = arePermissionsGranted
         isAccessibilityTrusted = AXIsProcessTrusted()
         isEventListeningTrusted = CGPreflightListenEventAccess()
+        if !hadPermissions, arePermissionsGranted {
+            eventTapStartAttempts = 0
+        }
         syncKeyboardInterceptor()
     }
 
@@ -103,14 +134,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             keyboardInterceptor?.stop()
             keyboardInterceptor = nil
             isKeyboardInterceptorRunning = false
+            eventTapStartAttempts = 0
+            canRetryShortcutActivation = false
+            shortcutStatus = didRequestPermissionsThisSession ? "Waiting for permissions..." : "Shortcut inactive"
             return
         }
 
         guard keyboardInterceptor == nil else {
             isKeyboardInterceptorRunning = keyboardInterceptor?.isRunning == true
+            shortcutStatus = isKeyboardInterceptorRunning ? "Shortcut: Cmd+Tab" : "Activating shortcut..."
+            if isKeyboardInterceptorRunning {
+                eventTapStartAttempts = 0
+                canRetryShortcutActivation = false
+            }
             return
         }
 
+        guard eventTapStartAttempts < maxEventTapStartAttempts else {
+            isKeyboardInterceptorRunning = false
+            shortcutStatus = "Shortcut inactive: event tap failed"
+            canRetryShortcutActivation = true
+            return
+        }
+
+        eventTapStartAttempts += 1
+        shortcutStatus = "Activating shortcut..."
+        canRetryShortcutActivation = false
         let interceptor = KeyboardInterceptor(
             onStep: { [weak self] direction in
                 self?.stepSwitcher(direction: direction)
@@ -131,9 +180,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if interceptor.start() {
             keyboardInterceptor = interceptor
             isKeyboardInterceptorRunning = true
+            eventTapStartAttempts = 0
+            canRetryShortcutActivation = false
+            shortcutStatus = "Shortcut: Cmd+Tab"
         } else {
             isKeyboardInterceptorRunning = false
-            lastDumpSummary = "Shortcut inactive: event tap failed"
+            Diagnostics.log("Locus event tap start failed attempt=\(eventTapStartAttempts)")
+            canRetryShortcutActivation = eventTapStartAttempts >= maxEventTapStartAttempts
+            shortcutStatus = eventTapStartAttempts < maxEventTapStartAttempts
+                ? "Activating shortcut..."
+                : "Shortcut inactive: event tap failed"
         }
     }
 

@@ -36,6 +36,9 @@ swift run Locus
 Locus needs both Accessibility and Input Monitoring permission before it can
 replace `Cmd+Tab`.
 
+After permissions are granted, Locus may take a few seconds to activate the
+keyboard shortcut.
+
 Use the menu bar item to run `Dump Active Display Windows`, then check the
 process output.
 
