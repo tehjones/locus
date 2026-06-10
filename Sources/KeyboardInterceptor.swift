@@ -125,7 +125,7 @@ final class KeyboardInterceptor {
 
         let flags = event.flags
         guard flags.contains(.maskCommand),
-              flags.contains(.maskAlternate),
+              !flags.contains(.maskAlternate),
               !flags.contains(.maskControl) else {
             return isSwitching ? nil : Unmanaged.passUnretained(event)
         }
@@ -148,7 +148,7 @@ final class KeyboardInterceptor {
         }
 
         let flags = event.flags
-        if !flags.contains(.maskCommand) || !flags.contains(.maskAlternate) {
+        if !flags.contains(.maskCommand) {
             isSwitching = false
             DispatchQueue.main.async { [onCommit] in
                 onCommit()

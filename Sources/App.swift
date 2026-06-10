@@ -22,7 +22,7 @@ struct MenuContent: View {
 
         Divider()
 
-        Text(appDelegate.isKeyboardInterceptorRunning ? "Test shortcut: Cmd+Option+Tab" : "Test shortcut inactive")
+        Text(appDelegate.isKeyboardInterceptorRunning ? "Shortcut: Cmd+Tab" : "Shortcut inactive")
             .font(.caption)
             .foregroundStyle(.secondary)
 
