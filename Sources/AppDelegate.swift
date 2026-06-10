@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var isAccessibilityTrusted = false
@@ -22,12 +23,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var cycleSessionID = 0
     private var cycleResetWorkItem: DispatchWorkItem?
     private let cycleTimeout: TimeInterval = 30.0
+    private let activationDelay: TimeInterval = 0.08
 
     var arePermissionsGranted: Bool {
         isAccessibilityTrusted && isEventListeningTrusted
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let didSetPolicy = NSApplication.shared.setActivationPolicy(.accessory)
+        print("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
+
         refreshPermissionState()
         requestPermissions()
         recordFrontmostApp()
@@ -182,9 +187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         print("Locus cycle commit session=\(cycleSessionID) target=\(target.name) targetID=\(target.id) frontmostBefore=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
-        activate(target)
         lastDumpSummary = "Switched to \(target.name)"
         resetCycleSession()
+        DispatchQueue.main.asyncAfter(deadline: .now() + activationDelay) { [weak self] in
+            self?.activate(target)
+        }
     }
 
     private func cancelSwitcher() {
@@ -336,16 +343,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
         let before = NSWorkspace.shared.frontmostApplication
+        let commandDown = CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
+        let secureInput = IsSecureEventInputEnabled()
         let result = windowActivator.activate(candidate, app: app)
         let immediate = NSWorkspace.shared.frontmostApplication
-        print("Locus activation target=\(candidate.name) targetID=\(candidate.id) matchedAX=\(result.matchedAXWindow) focusBefore=\(result.focusedBeforeActivation) appActivated=\(result.appActivated) focusAfter=\(result.focusedAfterActivation) frontmostBefore=\(Self.describe(before)) frontmostImmediate=\(Self.describe(immediate))")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            print("Locus activation after target=\(candidate.name) frontmostAfter=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
+        print("Locus activation target=\(candidate.name) targetID=\(candidate.id) locusPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) commandDown=\(commandDown) secureInput=\(secureInput) matchedAX=\(result.matchedAXWindow) focusBefore=\(result.focusedBeforeActivation) unhide=\(result.appUnhidden) axFrontmost=\(result.axFrontmost) axFocusedApp=\(result.axFocusedApplication) activate=\(result.appActivated) focusAfter=\(result.focusedAfterActivation) frontmostBefore=\(Self.describe(before)) frontmostImmediate=\(Self.describe(immediate))")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            let after = NSWorkspace.shared.frontmostApplication
+            print("Locus activation after target=\(candidate.name) frontmostAfter=\(Self.describe(after))")
+            if after?.processIdentifier == candidate.pid {
+                self?.record(app)
+            } else {
+                print("Locus activation failed target=\(candidate.name) expectedPID=\(candidate.pid)")
+            }
         }
         if !result.didTargetWindow {
-            print("Locus: used generic activation for \(candidate.name); no focused AX window match")
+            print("Locus: no focused AX window match for \(candidate.name)")
         }
-        record(app)
     }
 
     private func startAppActivationObserver() {
@@ -404,6 +418,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return "forward"
         case .backward:
             return "backward"
+        }
+    }
+
+    private static func describe(_ policy: NSApplication.ActivationPolicy) -> String {
+        switch policy {
+        case .regular:
+            return "regular"
+        case .accessory:
+            return "accessory"
+        case .prohibited:
+            return "prohibited"
+        @unknown default:
+            return "unknown(\(policy.rawValue))"
         }
     }
 

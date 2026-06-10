@@ -6,7 +6,10 @@ import Foundation
 struct WindowActivationResult {
     let matchedAXWindow: Bool
     let focusedBeforeActivation: Bool
+    let appUnhidden: Bool
     let appActivated: Bool
+    let axFocusedApplication: Bool
+    let axFrontmost: Bool
     let focusedAfterActivation: Bool
 
     var didTargetWindow: Bool {
@@ -20,12 +23,16 @@ final class WindowActivator {
         let appElement = AXUIElementCreateApplication(candidate.pid)
         let targetWindow = accessibilityWindow(for: candidate, appElement: appElement)
 
+        let appUnhidden = app.unhide()
+        let axFrontmost = setFrontmost(appElement)
+        let axFocusedApplication = focusApplication(appElement)
+
         var focusedBeforeActivation = false
         if let targetWindow {
             focusedBeforeActivation = focus(targetWindow, appElement: appElement)
         }
 
-        let appActivated = app.activate(options: [.activateIgnoringOtherApps])
+        let appActivated = app.activate(options: [.activateAllWindows])
 
         var focusedAfterActivation = false
         if let targetWindow {
@@ -35,7 +42,10 @@ final class WindowActivator {
         return WindowActivationResult(
             matchedAXWindow: targetWindow != nil,
             focusedBeforeActivation: focusedBeforeActivation,
+            appUnhidden: appUnhidden,
             appActivated: appActivated,
+            axFocusedApplication: axFocusedApplication,
+            axFrontmost: axFrontmost,
             focusedAfterActivation: focusedAfterActivation
         )
     }
@@ -67,6 +77,15 @@ final class WindowActivator {
         didFocus = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue) == .success || didFocus
         didFocus = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success || didFocus
         return didFocus
+    }
+
+    private func focusApplication(_ appElement: AXUIElement) -> Bool {
+        let systemWide = AXUIElementCreateSystemWide()
+        return AXUIElementSetAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, appElement) == .success
+    }
+
+    private func setFrontmost(_ appElement: AXUIElement) -> Bool {
+        AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
     }
 
     private func windows(for appElement: AXUIElement) -> [AXUIElement]? {
