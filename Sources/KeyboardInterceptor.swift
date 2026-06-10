@@ -196,32 +196,38 @@ final class KeyboardInterceptor {
 
         let flags = event.flags
         if !flags.contains(.maskCommand) {
-            commitSwitching()
+            commitSwitching(reason: "flagsChanged")
         }
 
         return Unmanaged.passUnretained(event)
     }
 
     private func beginSwitching() {
+        let wasSwitching = isSwitching
         isSwitching = true
         startCommandReleaseMonitor()
+        if !wasSwitching {
+            print("Locus key switching began")
+        }
     }
 
     private func cancelSwitching() {
         isSwitching = false
         stopCommandReleaseMonitor()
+        print("Locus key cancel")
         DispatchQueue.main.async { [onCancel] in
             onCancel()
         }
     }
 
-    private func commitSwitching() {
+    private func commitSwitching(reason: String) {
         guard isSwitching else {
             return
         }
 
         isSwitching = false
         stopCommandReleaseMonitor()
+        print("Locus key commit reason=\(reason)")
         DispatchQueue.main.async { [onCommit] in
             onCommit()
         }
@@ -241,7 +247,7 @@ final class KeyboardInterceptor {
 
             let flags = CGEventSource.flagsState(.combinedSessionState)
             if !flags.contains(.maskCommand) {
-                self.commitSwitching()
+                self.commitSwitching(reason: "monitor")
             }
         }
         commandReleaseMonitor = timer

@@ -3,24 +3,41 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
+struct WindowActivationResult {
+    let matchedAXWindow: Bool
+    let focusedBeforeActivation: Bool
+    let appActivated: Bool
+    let focusedAfterActivation: Bool
+
+    var didTargetWindow: Bool {
+        matchedAXWindow && (focusedBeforeActivation || focusedAfterActivation)
+    }
+}
+
 final class WindowActivator {
     @discardableResult
-    func activate(_ candidate: CandidateApp, app: NSRunningApplication) -> Bool {
+    func activate(_ candidate: CandidateApp, app: NSRunningApplication) -> WindowActivationResult {
         let appElement = AXUIElementCreateApplication(candidate.pid)
         let targetWindow = accessibilityWindow(for: candidate, appElement: appElement)
 
-        var didFocusWindow = false
+        var focusedBeforeActivation = false
         if let targetWindow {
-            didFocusWindow = focus(targetWindow, appElement: appElement)
+            focusedBeforeActivation = focus(targetWindow, appElement: appElement)
         }
 
-        app.activate(options: [.activateIgnoringOtherApps])
+        let appActivated = app.activate(options: [.activateIgnoringOtherApps])
 
+        var focusedAfterActivation = false
         if let targetWindow {
-            didFocusWindow = focus(targetWindow, appElement: appElement) || didFocusWindow
+            focusedAfterActivation = focus(targetWindow, appElement: appElement)
         }
 
-        return targetWindow != nil && didFocusWindow
+        return WindowActivationResult(
+            matchedAXWindow: targetWindow != nil,
+            focusedBeforeActivation: focusedBeforeActivation,
+            appActivated: appActivated,
+            focusedAfterActivation: focusedAfterActivation
+        )
     }
 
     private func accessibilityWindow(for candidate: CandidateApp, appElement: AXUIElement) -> AXUIElement? {
