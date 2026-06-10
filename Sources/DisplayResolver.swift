@@ -4,6 +4,7 @@ import CoreGraphics
 struct DisplayInfo: Identifiable {
     let id: CGDirectDisplayID
     let frame: CGRect
+    let appKitFrame: CGRect
     let name: String
 }
 
@@ -38,20 +39,22 @@ final class DisplayResolver {
         guard error == .success else { return [] }
 
         return ids.prefix(Int(count)).map { id in
-            DisplayInfo(
+            let screen = screen(for: id)
+            return DisplayInfo(
                 id: id,
                 frame: CGDisplayBounds(id),
-                name: screenName(for: id) ?? "Display \(id)"
+                appKitFrame: screen?.frame ?? CGDisplayBounds(id),
+                name: screen?.localizedName ?? "Display \(id)"
             )
         }
     }
 
-    private func screenName(for id: CGDirectDisplayID) -> String? {
+    private func screen(for id: CGDirectDisplayID) -> NSScreen? {
         NSScreen.screens.first { screen in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
                 return false
             }
             return number.uint32Value == id
-        }?.localizedName
+        }
     }
 }

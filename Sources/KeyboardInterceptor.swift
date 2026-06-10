@@ -9,15 +9,25 @@ enum SwitchDirection {
 
 final class KeyboardInterceptor {
     private static let tabKeyCode: CGKeyCode = 0x30
+    private static let escapeKeyCode: CGKeyCode = 0x35
 
-    private let onSwitch: (SwitchDirection) -> Void
+    private let onStep: (SwitchDirection) -> Void
+    private let onCommit: () -> Void
+    private let onCancel: () -> Void
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var retainedSelf: Unmanaged<KeyboardInterceptor>?
+    private var isSwitching = false
     private(set) var isRunning = false
 
-    init(onSwitch: @escaping (SwitchDirection) -> Void) {
-        self.onSwitch = onSwitch
+    init(
+        onStep: @escaping (SwitchDirection) -> Void,
+        onCommit: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.onStep = onStep
+        self.onCommit = onCommit
+        self.onCancel = onCancel
     }
 
     deinit {
@@ -27,7 +37,10 @@ final class KeyboardInterceptor {
     func start() -> Bool {
         guard !isRunning else { return true }
 
-        let eventMask: CGEventMask = 1 << CGEventType.keyDown.rawValue
+        let eventMask: CGEventMask =
+            (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+            | (1 << CGEventType.flagsChanged.rawValue)
         let retained = Unmanaged.passRetained(self)
         retainedSelf = retained
 
@@ -74,36 +87,74 @@ final class KeyboardInterceptor {
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            isSwitching = false
             if AXIsProcessTrusted(), let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
             return Unmanaged.passUnretained(event)
         }
 
-        guard type == .keyDown else {
+        if type == .flagsChanged {
+            return handleFlagsChanged(event: event)
+        }
+
+        guard type == .keyDown || type == .keyUp else {
             return Unmanaged.passUnretained(event)
         }
 
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-        guard keyCode == Self.tabKeyCode else {
+        if type == .keyUp, isSwitching, keyCode == Self.tabKeyCode {
+            return nil
+        }
+
+        guard type == .keyDown else {
             return Unmanaged.passUnretained(event)
+        }
+
+        if isSwitching, keyCode == Self.escapeKeyCode {
+            isSwitching = false
+            DispatchQueue.main.async { [onCancel] in
+                onCancel()
+            }
+            return nil
+        }
+
+        guard keyCode == Self.tabKeyCode else {
+            return isSwitching ? nil : Unmanaged.passUnretained(event)
         }
 
         let flags = event.flags
         guard flags.contains(.maskCommand),
               flags.contains(.maskAlternate),
               !flags.contains(.maskControl) else {
-            return Unmanaged.passUnretained(event)
+            return isSwitching ? nil : Unmanaged.passUnretained(event)
         }
 
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         if !isRepeat {
             let direction: SwitchDirection = flags.contains(.maskShift) ? .backward : .forward
-            DispatchQueue.main.async { [onSwitch] in
-                onSwitch(direction)
+            isSwitching = true
+            DispatchQueue.main.async { [onStep] in
+                onStep(direction)
             }
         }
 
         return nil
+    }
+
+    private func handleFlagsChanged(event: CGEvent) -> Unmanaged<CGEvent>? {
+        guard isSwitching else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let flags = event.flags
+        if !flags.contains(.maskCommand) || !flags.contains(.maskAlternate) {
+            isSwitching = false
+            DispatchQueue.main.async { [onCommit] in
+                onCommit()
+            }
+        }
+
+        return Unmanaged.passUnretained(event)
     }
 }

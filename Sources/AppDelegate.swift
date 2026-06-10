@@ -8,14 +8,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private let displayResolver = DisplayResolver()
     private let windowProvider = WindowProvider()
+    private let overlayController = SwitcherOverlayController()
     private var keyboardInterceptor: KeyboardInterceptor?
     private var appActivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
     private var recentAppIDs: [String] = []
+    private var cycleCandidates: [CandidateApp] = []
     private var cycleCandidateIDs: [String] = []
     private var cycleSelectedID: String?
     private var cycleResetWorkItem: DispatchWorkItem?
-    private let cycleTimeout: TimeInterval = 1.2
+    private let cycleTimeout: TimeInterval = 6.0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         refreshAccessibilityState()
@@ -30,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
-        cycleResetWorkItem?.cancel()
+        resetCycleSession()
         keyboardInterceptor?.stop()
         if let appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
@@ -87,9 +89,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
 
-        let interceptor = KeyboardInterceptor { [weak self] direction in
-            self?.switchToNextCandidate(direction: direction)
-        }
+        let interceptor = KeyboardInterceptor(
+            onStep: { [weak self] direction in
+                self?.stepSwitcher(direction: direction)
+            },
+            onCommit: { [weak self] in
+                self?.commitSwitcher()
+            },
+            onCancel: { [weak self] in
+                self?.cancelSwitcher()
+            }
+        )
         if interceptor.start() {
             keyboardInterceptor = interceptor
             isKeyboardInterceptorRunning = true
@@ -98,8 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func switchToNextCandidate(direction: SwitchDirection) {
-        guard let (_, candidates) = currentCandidates() else {
+    private func stepSwitcher(direction: SwitchDirection) {
+        guard let (display, candidates) = currentCandidates() else {
             print("Locus: no candidate display found")
             return
         }
@@ -129,9 +139,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let target = cycleCandidates[targetIndex]
         cycleSelectedID = target.id
         scheduleCycleReset()
+        overlayController.show(candidates: cycleCandidates, selectedID: target.id, on: display)
+        lastDumpSummary = "Selected \(target.name)"
+        print("Locus test selection: \(target.name)")
+    }
+
+    private func commitSwitcher() {
+        guard let selectedID = cycleSelectedID,
+              let target = cycleCandidates.first(where: { $0.id == selectedID }) else {
+            resetCycleSession()
+            return
+        }
+
         activate(target)
         lastDumpSummary = "Switched to \(target.name)"
         print("Locus test switch: \(target.name)")
+        resetCycleSession()
+    }
+
+    private func cancelSwitcher() {
+        print("Locus test switch cancelled")
+        resetCycleSession()
     }
 
     private func candidatesForCycle(_ candidates: [CandidateApp], currentID: String?) -> [CandidateApp] {
@@ -142,10 +170,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             let candidateByID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
             let frozenCandidates = cycleCandidateIDs.compactMap { candidateByID[$0] }
             if frozenCandidates.count > 1 {
+                cycleCandidates = frozenCandidates
                 return frozenCandidates
             }
         }
 
+        cycleCandidates = candidates
         cycleCandidateIDs = currentIDs
         cycleSelectedID = currentID.flatMap { id in
             currentIDs.contains(id) ? id : nil
@@ -165,6 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private func resetCycleSession() {
         cycleResetWorkItem?.cancel()
         cycleResetWorkItem = nil
+        overlayController.hide()
+        cycleCandidates = []
         cycleCandidateIDs = []
         cycleSelectedID = nil
     }

@@ -1,0 +1,107 @@
+import AppKit
+import SwiftUI
+
+struct SwitcherOverlayItem: Identifiable {
+    let id: String
+    let name: String
+    let icon: NSImage
+}
+
+final class SwitcherOverlayController {
+    private var panel: NSPanel?
+
+    func show(candidates: [CandidateApp], selectedID: String?, on display: DisplayInfo) {
+        let items = candidates.map { candidate in
+            SwitcherOverlayItem(
+                id: candidate.id,
+                name: candidate.name,
+                icon: icon(for: candidate)
+            )
+        }
+
+        let content = SwitcherOverlayView(items: items, selectedID: selectedID)
+        let panel = panel ?? makePanel()
+        panel.contentView = NSHostingView(rootView: content)
+        panel.setFrame(frame(for: items.count, on: display), display: true)
+        panel.orderFrontRegardless()
+        self.panel = panel
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        return panel
+    }
+
+    private func frame(for itemCount: Int, on display: DisplayInfo) -> CGRect {
+        let width = min(max(CGFloat(itemCount) * 96 + 32, 180), display.appKitFrame.width - 80)
+        let height: CGFloat = 116
+        return CGRect(
+            x: display.appKitFrame.midX - width / 2,
+            y: display.appKitFrame.midY - height / 2,
+            width: width,
+            height: height
+        )
+    }
+
+    private func icon(for candidate: CandidateApp) -> NSImage {
+        if let bundleID = candidate.bundleID,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+
+        if let app = NSRunningApplication(processIdentifier: candidate.pid),
+           let icon = app.icon {
+            return icon
+        }
+
+        return NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+    }
+}
+
+struct SwitcherOverlayView: View {
+    let items: [SwitcherOverlayItem]
+    let selectedID: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(items) { item in
+                VStack(spacing: 7) {
+                    Image(nsImage: item.icon)
+                        .resizable()
+                        .frame(width: 48, height: 48)
+                    Text(item.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(width: 78)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 6)
+                .background(item.id == selectedID ? Color.accentColor.opacity(0.24) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(item.id == selectedID ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 2)
+                }
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
