@@ -28,6 +28,18 @@ struct MenuContent: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
+        if !appDelegate.isAccessibilityTrusted {
+            Button("Open Accessibility Settings") {
+                appDelegate.openAccessibilitySettings()
+            }
+        }
+
+        if !appDelegate.isEventListeningTrusted {
+            Button("Open Input Monitoring Settings") {
+                appDelegate.openInputMonitoringSettings()
+            }
+        }
+
         Divider()
 
         Text(appDelegate.shortcutStatus)

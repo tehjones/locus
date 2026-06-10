@@ -18,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var keyboardInterceptor: KeyboardInterceptor?
     private var appActivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
+    private var pendingShortcutRelaunchWorkItem: DispatchWorkItem?
+    private var shortcutRelaunchStatus: String?
+    private var didObservePermissionSettings = false
     private var didRequestPermissionsThisSession = false
     private var eventTapStartAttempts = 0
     private var recentAppIDs: [String] = []
@@ -33,6 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let activationVerificationInterval: TimeInterval = 0.1
     private let activationVerificationAttempts = 8
     private let maxEventTapStartAttempts = 12
+    private let shortcutRelaunchPollInterval: TimeInterval = 0.5
+    private let permissionPromptRelaunchFallbackDelay: TimeInterval = 45.0
+    private let permissionSettingsRelaunchFallbackDelay: TimeInterval = 300.0
+    private let eventTapRelaunchDelay: TimeInterval = 1.5
+    private let shortcutAutoRelaunchKey = "didAutoRelaunchForShortcutActivation"
+
+    private enum ShortcutRelaunchReason {
+        case permissionRequest
+        case permissionSettings
+        case eventTapFailure
+    }
 
     var arePermissionsGranted: Bool {
         isAccessibilityTrusted && isEventListeningTrusted
@@ -44,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         refreshPermissionState()
         if !arePermissionsGranted {
-            requestPermissions()
+            requestPermissions(resetAutoRelaunchGuard: false)
         }
         recordFrontmostApp()
         startAppActivationObserver()
@@ -56,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        pendingShortcutRelaunchWorkItem?.cancel()
         cancelPendingActivation()
         resetCycleSession()
         keyboardInterceptor?.stop()
@@ -65,15 +80,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func requestPermissions() {
+        requestPermissions(resetAutoRelaunchGuard: true)
+    }
+
+    private func requestPermissions(resetAutoRelaunchGuard: Bool) {
+        if resetAutoRelaunchGuard {
+            UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
+        }
+
         didRequestPermissionsThisSession = true
         eventTapStartAttempts = 0
-        shortcutStatus = "Waiting for permissions..."
+        shortcutStatus = missingPermissionStatus
         canRetryShortcutActivation = false
 
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         isAccessibilityTrusted = AXIsProcessTrustedWithOptions(options)
         isEventListeningTrusted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
         syncKeyboardInterceptor()
+        scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionRequest)
+    }
+
+    func openAccessibilitySettings() {
+        openPrivacySettings(anchor: "Privacy_Accessibility")
+        UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
+        scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
+    }
+
+    func openInputMonitoringSettings() {
+        openPrivacySettings(anchor: "Privacy_ListenEvent")
+        UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
+        scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
     }
 
     func retryShortcutActivation() {
@@ -82,6 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
 
+        UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
+        cancelShortcutAutoRelaunch()
         keyboardInterceptor?.stop()
         keyboardInterceptor = nil
         isKeyboardInterceptorRunning = false
@@ -136,7 +174,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             isKeyboardInterceptorRunning = false
             eventTapStartAttempts = 0
             canRetryShortcutActivation = false
-            shortcutStatus = didRequestPermissionsThisSession ? "Waiting for permissions..." : "Shortcut inactive"
+            shortcutStatus = shortcutRelaunchStatus
+                ?? (didRequestPermissionsThisSession ? missingPermissionStatus : "Shortcut inactive")
             return
         }
 
@@ -146,14 +185,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             if isKeyboardInterceptorRunning {
                 eventTapStartAttempts = 0
                 canRetryShortcutActivation = false
+                cancelShortcutAutoRelaunch()
+                UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
             }
             return
         }
 
         guard eventTapStartAttempts < maxEventTapStartAttempts else {
             isKeyboardInterceptorRunning = false
-            shortcutStatus = "Shortcut inactive: event tap failed"
-            canRetryShortcutActivation = true
+            if scheduleShortcutAutoRelaunchIfNeeded(reason: .eventTapFailure) {
+                canRetryShortcutActivation = false
+            } else {
+                shortcutStatus = "Shortcut inactive: event tap failed"
+                canRetryShortcutActivation = true
+            }
             return
         }
 
@@ -182,15 +227,166 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             isKeyboardInterceptorRunning = true
             eventTapStartAttempts = 0
             canRetryShortcutActivation = false
+            cancelShortcutAutoRelaunch()
+            UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
             shortcutStatus = "Shortcut: Cmd+Tab"
         } else {
             isKeyboardInterceptorRunning = false
             Diagnostics.log("Locus event tap start failed attempt=\(eventTapStartAttempts)")
-            canRetryShortcutActivation = eventTapStartAttempts >= maxEventTapStartAttempts
-            shortcutStatus = eventTapStartAttempts < maxEventTapStartAttempts
-                ? "Activating shortcut..."
-                : "Shortcut inactive: event tap failed"
+            if eventTapStartAttempts >= maxEventTapStartAttempts {
+                if scheduleShortcutAutoRelaunchIfNeeded(reason: .eventTapFailure) {
+                    canRetryShortcutActivation = false
+                } else {
+                    canRetryShortcutActivation = true
+                    shortcutStatus = "Shortcut inactive: event tap failed"
+                }
+            } else {
+                canRetryShortcutActivation = false
+                shortcutStatus = "Activating shortcut..."
+            }
         }
+    }
+
+    @discardableResult
+    private func scheduleShortcutAutoRelaunchIfNeeded(reason: ShortcutRelaunchReason) -> Bool {
+        if pendingShortcutRelaunchWorkItem != nil {
+            return true
+        }
+
+        guard canAutoRelaunchShortcut else {
+            return false
+        }
+
+        switch reason {
+        case .permissionRequest:
+            didObservePermissionSettings = Self.isSystemSettingsFrontmost
+            shortcutRelaunchStatus = "Waiting for permissions..."
+            schedulePermissionSettingsRelaunchCheck(
+                deadline: Date().addingTimeInterval(permissionPromptRelaunchFallbackDelay)
+            )
+        case .permissionSettings:
+            didObservePermissionSettings = Self.isSystemSettingsFrontmost
+            shortcutRelaunchStatus = "Will reopen after settings close"
+            schedulePermissionSettingsRelaunchCheck(
+                deadline: Date().addingTimeInterval(permissionSettingsRelaunchFallbackDelay)
+            )
+        case .eventTapFailure:
+            didObservePermissionSettings = false
+            shortcutRelaunchStatus = "Reopening to activate shortcut..."
+            scheduleShortcutRelaunch(after: eventTapRelaunchDelay)
+        }
+
+        return true
+    }
+
+    private func schedulePermissionSettingsRelaunchCheck(deadline: Date) {
+        let work = DispatchWorkItem { [weak self] in
+            self?.checkPermissionSettingsRelaunch(deadline: deadline)
+        }
+        pendingShortcutRelaunchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + shortcutRelaunchPollInterval, execute: work)
+    }
+
+    private func checkPermissionSettingsRelaunch(deadline: Date) {
+        pendingShortcutRelaunchWorkItem = nil
+        guard canAutoRelaunchShortcut else {
+            shortcutRelaunchStatus = nil
+            return
+        }
+
+        if Self.isSystemSettingsFrontmost {
+            didObservePermissionSettings = true
+            shortcutRelaunchStatus = "Will reopen after settings close"
+            schedulePermissionSettingsRelaunchCheck(deadline: deadline)
+            return
+        }
+
+        if didObservePermissionSettings || Date() >= deadline {
+            relaunchToApplyPermissions()
+            return
+        }
+
+        schedulePermissionSettingsRelaunchCheck(deadline: deadline)
+    }
+
+    private func scheduleShortcutRelaunch(after delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            self?.relaunchToApplyPermissions()
+        }
+        pendingShortcutRelaunchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelShortcutAutoRelaunch() {
+        pendingShortcutRelaunchWorkItem?.cancel()
+        pendingShortcutRelaunchWorkItem = nil
+        shortcutRelaunchStatus = nil
+        didObservePermissionSettings = false
+    }
+
+    private func relaunchToApplyPermissions() {
+        pendingShortcutRelaunchWorkItem = nil
+        guard canAutoRelaunchShortcut else {
+            shortcutRelaunchStatus = nil
+            return
+        }
+
+        UserDefaults.standard.set(true, forKey: shortcutAutoRelaunchKey)
+        shortcutRelaunchStatus = "Reopening to activate shortcut..."
+        shortcutStatus = shortcutRelaunchStatus ?? "Reopening..."
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-n", Bundle.main.bundleURL.path]
+
+        do {
+            try process.run()
+            NSApplication.shared.terminate(nil)
+        } catch {
+            Diagnostics.log("Locus permission relaunch failed error=\(error)")
+            shortcutStatus = "Shortcut inactive: relaunch failed"
+            shortcutRelaunchStatus = nil
+            canRetryShortcutActivation = true
+        }
+    }
+
+    private var canAutoRelaunchShortcut: Bool {
+        isAppBundleRuntime
+            && !isKeyboardInterceptorRunning
+            && !UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey)
+    }
+
+    private var isAppBundleRuntime: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    private var missingPermissionStatus: String {
+        switch (isAccessibilityTrusted, isEventListeningTrusted) {
+        case (false, false):
+            return "Grant Accessibility and Input Monitoring"
+        case (false, true):
+            return "Grant Accessibility permission"
+        case (true, false):
+            return "Grant Input Monitoring permission"
+        case (true, true):
+            return "Waiting for permissions..."
+        }
+    }
+
+    private func openPrivacySettings(anchor: String) {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    private static var isSystemSettingsFrontmost: Bool {
+        guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
+            return false
+        }
+
+        return bundleID == "com.apple.systempreferences"
+            || bundleID == "com.apple.SystemSettings"
     }
 
     private func stepSwitcher(direction: SwitchDirection) {

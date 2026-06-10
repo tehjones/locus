@@ -36,8 +36,14 @@ swift run Locus
 Locus needs both Accessibility and Input Monitoring permission before it can
 replace `Cmd+Tab`.
 
-After permissions are granted, Locus may take a few seconds to activate the
-keyboard shortcut.
+After permissions are granted, Locus may reopen itself once so macOS applies
+Input Monitoring to the running app. If you use the menu item to open privacy
+settings, Locus waits until System Settings is no longer active before
+reopening.
+
+If Input Monitoring is still shown as not granted, use the menu item to open
+Input Monitoring settings and enable Locus there. If shortcut activation still
+fails after the automatic reopen, use `Retry Shortcut` from the menu.
 
 Use the menu bar item to run `Dump Active Display Windows`, then check the
 process output.
