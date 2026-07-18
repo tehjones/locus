@@ -5,6 +5,7 @@ APP_NAME="Locus"
 BUNDLE_ID="com.sergey.locus"
 VERSION="0.1.0"
 ICON_FILE="Resources/Locus.icns"
+SIGNING_IDENTITY="${LOCUS_SIGNING_IDENTITY:--}"
 if [ -z "${BUILD_NUMBER:-}" ]; then
     BUILD_NUMBER="$(printf "%03d" "$(git rev-list --count HEAD 2>/dev/null || echo 1)")"
 fi
@@ -46,7 +47,12 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-codesign --force --sign - "$APP_DIR"
+if [ "$SIGNING_IDENTITY" = "-" ]; then
+    echo "WARNING: Signing ad hoc. Accessibility permission will not survive changed builds."
+    echo "Set LOCUS_SIGNING_IDENTITY to a stable code-signing identity to preserve it."
+fi
+
+codesign --force --sign "$SIGNING_IDENTITY" "$APP_DIR"
 
 echo "Built $APP_DIR version $VERSION ($BUILD_NUMBER)"
 echo ""

@@ -27,6 +27,14 @@ For the normal app runtime, build the app bundle and launch `Locus.app`:
 open Locus.app
 ```
 
+By default, the bundle is signed ad hoc, so macOS may ask for Accessibility
+permission again after a changed build. To preserve the permission, sign with a
+stable identity:
+
+```sh
+LOCUS_SIGNING_IDENTITY="Apple Development: Your Name" ./bundle.sh
+```
+
 For terminal diagnostics, run the SwiftPM executable:
 
 ```sh
@@ -45,7 +53,8 @@ activate the shortcut in the running app. If activation still fails, use
 `Try Again` from the menu.
 
 Permission and relaunch diagnostics are written to
-`~/Library/Logs/Locus/permission.log`.
+`~/Library/Logs/Locus/permission.log`. The file rotates at 256 KB and keeps one
+backup at `permission.log.1`.
 
 Set `LOCUS_DEBUG=1` when running from a terminal to enable switcher diagnostics:
 

@@ -35,6 +35,7 @@ final class OnboardingWindowController: NSWindowController {
 struct OnboardingView: View {
     let isAccessibilityTrusted: Bool
     let onRequestAccessibility: () -> Void
+    let onOpenSettings: () -> Void
     let onClose: () -> Void
 
     private var isReady: Bool {
@@ -90,7 +91,9 @@ struct OnboardingView: View {
 
                 Spacer()
 
-                if isReady {
+                if !isReady {
+                    Button("Open System Settings…", action: onOpenSettings)
+                } else {
                     Button("Done", action: onClose)
                         .keyboardShortcut(.defaultAction)
                 }

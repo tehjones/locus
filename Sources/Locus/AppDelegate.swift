@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var feedbackHideWorkItem: DispatchWorkItem?
     private var shortcutRelaunchStatus: String?
     private var didObservePermissionSettings = false
+    private var isPermissionSettingsFlowActive = false
     private var isShortcutRelaunching = false
     private var eventTapStartAttempts = 0
     private var recentAppIDs: [String] = []
@@ -38,7 +39,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let activationVerificationInterval: TimeInterval = 0.1
     private let activationVerificationAttempts = 8
     private let maxEventTapStartAttempts = 12
-    private let shortcutRelaunchPollInterval: TimeInterval = 0.5
     private let eventTapRelaunchDelay: TimeInterval = 1.5
     private let feedbackDuration: TimeInterval = 1.0
     private let shortcutAutoRelaunchKey = "didAutoRelaunchForShortcutActivation"
@@ -104,12 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         eventTapStartAttempts = 0
         shortcutStatus = missingPermissionStatus
         canRetryShortcutActivation = false
+        scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionRequest)
 
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         isAccessibilityTrusted = AXIsProcessTrustedWithOptions(options)
         Diagnostics.permission("request-permission target=accessibility accessibility=\(isAccessibilityTrusted) \(runtimeSummary)")
         syncKeyboardInterceptor()
-        scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionRequest)
     }
 
     func setLocusEnabled(_ enabled: Bool) {
@@ -141,6 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func closeOnboarding() {
+        if !arePermissionsGranted {
+            cancelShortcutAutoRelaunch()
+        }
         onboardingWindowController?.close()
     }
 
@@ -154,6 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             onRequestAccessibility: { [weak self] in
                 self?.requestAccessibilityPermission()
             },
+            onOpenSettings: { [weak self] in
+                self?.openAccessibilitySettings()
+            },
             onClose: { [weak self] in
                 self?.closeOnboarding()
             }
@@ -162,9 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func openAccessibilitySettings() {
         Diagnostics.permission("open-settings target=accessibility \(runtimeSummary)")
-        openPrivacySettings(anchor: "Privacy_Accessibility")
         UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
         scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
+        openPrivacySettings(anchor: "Privacy_Accessibility")
     }
 
     func retryShortcutActivation() {
@@ -325,76 +331,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     @discardableResult
     private func scheduleShortcutAutoRelaunchIfNeeded(reason: ShortcutRelaunchReason) -> Bool {
-        if pendingShortcutRelaunchWorkItem != nil {
-            if reason == .permissionSettings {
-                didObservePermissionSettings = didObservePermissionSettings || Self.isSystemSettingsFrontmost
-                shortcutRelaunchStatus = "Will reopen after settings close"
-                Diagnostics.permission("shortcut-relaunch already-pending reason=\(reason) observedSettings=\(didObservePermissionSettings)")
-            }
+        switch reason {
+        case .permissionRequest:
+            pendingShortcutRelaunchWorkItem?.cancel()
+            pendingShortcutRelaunchWorkItem = nil
+            isPermissionSettingsFlowActive = true
+            didObservePermissionSettings = Self.isSystemSettingsFrontmost
+            shortcutRelaunchStatus = "Waiting for permissions..."
+            Diagnostics.permission("permission-settings-flow armed reason=\(reason) observedSettings=\(didObservePermissionSettings)")
+            return true
+        case .permissionSettings:
+            pendingShortcutRelaunchWorkItem?.cancel()
+            pendingShortcutRelaunchWorkItem = nil
+            isPermissionSettingsFlowActive = true
+            didObservePermissionSettings = Self.isSystemSettingsFrontmost
+            shortcutRelaunchStatus = "Will reopen after settings close"
+            Diagnostics.permission("permission-settings-flow armed reason=\(reason) observedSettings=\(didObservePermissionSettings)")
+            return true
+        case .eventTapFailure:
+            break
+        }
+
+        if isPermissionSettingsFlowActive && Self.isSystemSettingsFrontmost {
+            didObservePermissionSettings = true
+            shortcutRelaunchStatus = "Will reopen after settings close"
+            Diagnostics.permission("shortcut-relaunch deferred reason=\(reason) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
             return true
         }
 
-        guard canAutoRelaunchShortcut(ignoringGuard: reason != .eventTapFailure) else {
+        if pendingShortcutRelaunchWorkItem != nil {
+            return true
+        }
+
+        guard canAutoRelaunchShortcut(ignoringGuard: false) else {
             Diagnostics.permission("shortcut-relaunch not-armed reason=\(reason) appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching) guarded=\(UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey))")
             return false
         }
 
+        didObservePermissionSettings = false
+        shortcutRelaunchStatus = "Reopening to activate shortcut..."
         Diagnostics.permission("shortcut-relaunch armed reason=\(reason) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) \(runtimeSummary)")
-        switch reason {
-        case .permissionRequest:
-            didObservePermissionSettings = Self.isSystemSettingsFrontmost
-            shortcutRelaunchStatus = "Waiting for permissions..."
-            schedulePermissionSettingsRelaunchCheck()
-        case .permissionSettings:
-            didObservePermissionSettings = Self.isSystemSettingsFrontmost
-            shortcutRelaunchStatus = "Will reopen after settings close"
-            schedulePermissionSettingsRelaunchCheck()
-        case .eventTapFailure:
-            didObservePermissionSettings = false
-            shortcutRelaunchStatus = "Reopening to activate shortcut..."
-            scheduleShortcutRelaunch(after: eventTapRelaunchDelay, setsGuard: true)
-        }
-
+        scheduleShortcutRelaunch(after: eventTapRelaunchDelay)
         return true
-    }
-
-    private func schedulePermissionSettingsRelaunchCheck() {
-        let work = DispatchWorkItem { [weak self] in
-            self?.checkPermissionSettingsRelaunch()
-        }
-        pendingShortcutRelaunchWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + shortcutRelaunchPollInterval, execute: work)
-    }
-
-    private func checkPermissionSettingsRelaunch() {
-        pendingShortcutRelaunchWorkItem = nil
-        guard canAutoRelaunchShortcut(ignoringGuard: true) else {
-            shortcutRelaunchStatus = nil
-            Diagnostics.permission("settings-relaunch cancelled appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching)")
-            return
-        }
-
-        if Self.isSystemSettingsFrontmost {
-            didObservePermissionSettings = true
-            shortcutRelaunchStatus = "Will reopen after settings close"
-            Diagnostics.permission("settings-observed frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
-            schedulePermissionSettingsRelaunchCheck()
-            return
-        }
-
-        if didObservePermissionSettings {
-            refreshPermissionTrust()
-            if arePermissionsGranted {
-                schedulePermissionSettingsClosedRelaunch(reason: "poll")
-            } else {
-                shortcutRelaunchStatus = nil
-                didObservePermissionSettings = false
-                Diagnostics.permission("settings-closed permission-incomplete accessibility=\(isAccessibilityTrusted)")
-            }
-            return
-        }
-
-        schedulePermissionSettingsRelaunchCheck()
     }
 
     private func schedulePermissionSettingsClosedRelaunch(reason: String) {
@@ -404,14 +382,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         pendingShortcutRelaunchWorkItem?.cancel()
         pendingShortcutRelaunchWorkItem = nil
+        isPermissionSettingsFlowActive = false
+        didObservePermissionSettings = false
         shortcutRelaunchStatus = "Reopening to activate shortcut..."
         Diagnostics.permission("settings-closed-relaunch reason=\(reason) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
-        scheduleShortcutRelaunch(after: 0.3, setsGuard: false)
+        scheduleShortcutRelaunch(after: 0.3)
     }
 
-    private func scheduleShortcutRelaunch(after delay: TimeInterval, setsGuard: Bool) {
+    private func scheduleShortcutRelaunch(after delay: TimeInterval) {
         let work = DispatchWorkItem { [weak self] in
-            self?.relaunchToApplyPermissions(setsGuard: setsGuard)
+            self?.relaunchToApplyPermissions()
         }
         pendingShortcutRelaunchWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -422,23 +402,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         pendingShortcutRelaunchWorkItem = nil
         shortcutRelaunchStatus = nil
         didObservePermissionSettings = false
+        isPermissionSettingsFlowActive = false
     }
 
-    private func relaunchToApplyPermissions(setsGuard: Bool) {
+    private func relaunchToApplyPermissions() {
         pendingShortcutRelaunchWorkItem = nil
-        guard canAutoRelaunchShortcut(ignoringGuard: !setsGuard) else {
+        refreshPermissionTrust()
+        guard arePermissionsGranted,
+              canAutoRelaunchShortcut(ignoringGuard: false)
+        else {
             shortcutRelaunchStatus = nil
-            Diagnostics.permission("relaunch skipped setsGuard=\(setsGuard) appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching)")
+            Diagnostics.permission("relaunch skipped accessibility=\(isAccessibilityTrusted) appBundle=\(isAppBundleRuntime) keyboardRunning=\(isKeyboardInterceptorRunning) relaunching=\(isShortcutRelaunching)")
             return
         }
 
-        if setsGuard {
-            UserDefaults.standard.set(true, forKey: shortcutAutoRelaunchKey)
-        }
+        UserDefaults.standard.set(true, forKey: shortcutAutoRelaunchKey)
         shortcutRelaunchStatus = "Reopening to activate shortcut..."
         shortcutStatus = shortcutRelaunchStatus ?? "Reopening..."
         isShortcutRelaunching = true
-        Diagnostics.permission("relaunch attempt setsGuard=\(setsGuard) bundleURL=\(Bundle.main.bundleURL.path)")
+        Diagnostics.permission("relaunch attempt bundleURL=\(Bundle.main.bundleURL.path)")
 
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
@@ -807,19 +789,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func recordPermissionSettingsActivation(_ app: NSRunningApplication) {
-        guard Self.isSystemSettings(app) else {
+        guard Self.isSystemSettings(app), isPermissionSettingsFlowActive else {
             return
         }
 
         didObservePermissionSettings = true
-        if pendingShortcutRelaunchWorkItem != nil {
-            shortcutRelaunchStatus = "Will reopen after settings close"
-        }
+        shortcutRelaunchStatus = "Will reopen after settings close"
         Diagnostics.permission("settings-activated app=\(Self.describe(app))")
     }
 
     private func recordPermissionSettingsDeactivation(_ app: NSRunningApplication) {
-        guard Self.isSystemSettings(app), didObservePermissionSettings else {
+        guard Self.isSystemSettings(app),
+              isPermissionSettingsFlowActive,
+              didObservePermissionSettings
+        else {
             return
         }
 
@@ -828,8 +811,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if arePermissionsGranted {
             schedulePermissionSettingsClosedRelaunch(reason: "workspace-deactivate")
         } else {
-            shortcutRelaunchStatus = nil
-            didObservePermissionSettings = false
+            Diagnostics.permission("settings-closed permission-incomplete accessibility=\(isAccessibilityTrusted)")
+            cancelShortcutAutoRelaunch()
         }
     }
 

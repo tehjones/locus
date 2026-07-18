@@ -3,6 +3,7 @@ import Foundation
 enum Diagnostics {
     private static let isEnabled = ProcessInfo.processInfo.environment["LOCUS_DEBUG"] == "1"
     private static let queue = DispatchQueue(label: "com.sergey.locus.diagnostics")
+    private static let maxPermissionLogBytes = 256 * 1024
 
     static func log(_ message: @autoclosure () -> String) {
         guard isEnabled else {
@@ -33,6 +34,7 @@ enum Diagnostics {
         let logDirectory = libraryURL.appendingPathComponent("Logs/Locus", isDirectory: true)
         let logURL = logDirectory.appendingPathComponent("permission.log")
         try? FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        rotatePermissionLogIfNeeded(at: logURL)
 
         let line = "\(Date()) \(message)\n"
         guard let data = line.data(using: .utf8) else {
@@ -47,5 +49,18 @@ enum Diagnostics {
         } else {
             try? data.write(to: logURL, options: .atomic)
         }
+    }
+
+    private static func rotatePermissionLogIfNeeded(at logURL: URL) {
+        guard let values = try? logURL.resourceValues(forKeys: [.fileSizeKey]),
+              let fileSize = values.fileSize,
+              fileSize >= maxPermissionLogBytes
+        else {
+            return
+        }
+
+        let rotatedURL = logURL.appendingPathExtension("1")
+        try? FileManager.default.removeItem(at: rotatedURL)
+        try? FileManager.default.moveItem(at: logURL, to: rotatedURL)
     }
 }
