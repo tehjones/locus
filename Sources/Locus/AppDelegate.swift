@@ -29,12 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var recentAppIDs: [String] = []
     private var switcherState = SwitcherStateMachine()
     private var cycleDisplay: DisplayInfo?
+    private var cycleCurrentID: String?
     private var cycleSessionID = 0
     private var cycleResetWorkItem: DispatchWorkItem?
-    private var pendingActivationWorkItem: DispatchWorkItem?
     private let cycleTimeout: TimeInterval = 30.0
-    private let activationDelay: TimeInterval = 0.08
-    private let commandReleasePollInterval: TimeInterval = 0.016
+    private let commandReleasePollInterval: TimeInterval = 0.004
     private let commandReleaseTimeout: TimeInterval = 0.6
     private let activationVerificationInterval: TimeInterval = 0.1
     private let activationVerificationAttempts = 8
@@ -58,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let didSetPolicy = NSApplication.shared.setActivationPolicy(.accessory)
         Diagnostics.log("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
+        windowProvider.prewarm()
+        overlayController.prewarmIcons()
 
         refreshPermissionState()
         Diagnostics.permission("startup \(runtimeSummary) accessibility=\(isAccessibilityTrusted)")
@@ -497,11 +498,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         let display: DisplayInfo
-        let currentID = NSWorkspace.shared.frontmostApplication.flatMap(Self.appID)
+        let currentID: String?
 
         if let sessionDisplay = cycleDisplay, switcherState.isChoosing {
             display = sessionDisplay
+            currentID = cycleCurrentID
         } else {
+            currentID = NSWorkspace.shared.frontmostApplication.flatMap(Self.appID)
             guard let (activeDisplay, candidates) = currentCandidates() else {
                 Diagnostics.log("Locus: no candidate display found")
                 return
@@ -520,6 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             display = activeDisplay
             _ = switcherState.startCycle(candidates: orderedCandidates, currentID: currentID)
             cycleDisplay = activeDisplay
+            cycleCurrentID = currentID
             cycleSessionID += 1
             Diagnostics.log("Locus cycle start session=\(cycleSessionID) frontmost=\(Self.describe(NSWorkspace.shared.frontmostApplication)) display=\(activeDisplay.name) candidates=\(candidateSummary(switcherState.candidates))")
         }
@@ -531,7 +535,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         scheduleCycleReset()
         showOverlay(on: display)
-        lastDumpSummary = "Selected \(target.name)"
         Diagnostics.log("Locus cycle step session=\(cycleSessionID) direction=\(Self.describe(direction)) selected=\(target.name) selectedID=\(target.id)")
     }
 
@@ -545,7 +548,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         Diagnostics.log("Locus cycle commit session=\(cycleSessionID) target=\(target.name) targetID=\(target.id) frontmostBefore=\(Self.describe(NSWorkspace.shared.frontmostApplication))")
-        lastDumpSummary = "Switching to \(target.name)"
         resetCycleSession()
         scheduleActivation(target)
     }
@@ -655,14 +657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         cancelPendingActivation()
         let generation = switcherState.beginActivation()
         let deadline = Date().addingTimeInterval(commandReleaseTimeout)
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.switcherState.isCurrentActivation(generation) else {
-                return
-            }
-            self.activateWhenCommandIsReleased(target, generation: generation, deadline: deadline)
-        }
-        pendingActivationWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + activationDelay, execute: work)
+        activateWhenCommandIsReleased(target, generation: generation, deadline: deadline)
     }
 
     private func activateWhenCommandIsReleased(_ target: CandidateApp, generation: Int, deadline: Date) {
@@ -677,7 +672,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
 
-        pendingActivationWorkItem = nil
         guard switcherState.markActivating(generation: generation) else {
             return
         }
@@ -686,8 +680,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func cancelPendingActivation() {
         switcherState.cancelActivation()
-        pendingActivationWorkItem?.cancel()
-        pendingActivationWorkItem = nil
     }
 
     private func resetCycleSession() {
@@ -698,6 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         overlayController.hide()
         switcherState.resetCycle()
         cycleDisplay = nil
+        cycleCurrentID = nil
     }
 
     private func currentCandidates() -> (DisplayInfo, [CandidateApp])? {

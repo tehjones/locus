@@ -32,11 +32,63 @@ private enum SwitcherMetrics {
     }
 }
 
+private enum OverlayContentKind {
+    case switcher
+    case message
+}
+
+private final class SwitcherOverlayModel: ObservableObject {
+    @Published private(set) var items: [SwitcherOverlayItem] = []
+    @Published private(set) var selectedID: String?
+    @Published private(set) var scrollsSelection = false
+
+    private var onSelect: ((String) -> Void)?
+    private var onCommit: (() -> Void)?
+
+    func matches(_ candidates: [CandidateApp]) -> Bool {
+        items.count == candidates.count && zip(items, candidates).allSatisfy { item, candidate in
+            item.id == candidate.id && item.name == candidate.name
+        }
+    }
+
+    func update(
+        items: [SwitcherOverlayItem]?,
+        selectedID: String?,
+        scrollsSelection: Bool,
+        onSelect: @escaping (String) -> Void,
+        onCommit: @escaping () -> Void
+    ) {
+        self.onSelect = onSelect
+        self.onCommit = onCommit
+        if let items {
+            self.items = items
+        }
+        if self.selectedID != selectedID {
+            self.selectedID = selectedID
+        }
+        if self.scrollsSelection != scrollsSelection {
+            self.scrollsSelection = scrollsSelection
+        }
+    }
+
+    func selectAndCommit(_ id: String) {
+        onSelect?(id)
+        onCommit?()
+    }
+}
+
 final class SwitcherOverlayController {
     private var panel: NSPanel?
     private var hostingView: NSHostingView<AnyView>?
     private var itemCache: [String: SwitcherOverlayItem] = [:]
+    private let model = SwitcherOverlayModel()
+    private var contentKind: OverlayContentKind?
     private var visibilityGeneration = 0
+
+    func prewarmIcons() {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        prewarmIcons(apps[...])
+    }
 
     func show(
         candidates: [CandidateApp],
@@ -45,20 +97,30 @@ final class SwitcherOverlayController {
         onSelect: @escaping (String) -> Void,
         onCommit: @escaping () -> Void
     ) {
-        pruneItemCache(for: candidates)
-        let items = candidates.map { item(for: $0) }
-
-        let content = AnyView(SwitcherOverlayView(
+        let items: [SwitcherOverlayItem]?
+        if model.matches(candidates) {
+            items = nil
+        } else {
+            pruneItemCache(for: candidates)
+            items = candidates.map { item(for: $0) }
+        }
+        let frame = switcherFrame(for: candidates.count, on: display)
+        model.update(
             items: items,
             selectedID: selectedID,
+            scrollsSelection: SwitcherMetrics.contentWidth(for: candidates.count) > frame.width,
             onSelect: onSelect,
             onCommit: onCommit
-        ))
-        present(content, frame: switcherFrame(for: items.count, on: display))
+        )
+
+        let content = contentKind == .switcher ? nil : AnyView(SwitcherOverlayView(model: model))
+        contentKind = .switcher
+        present(content, frame: frame)
     }
 
     func showMessage(_ message: String, on display: DisplayInfo) {
         let content = AnyView(SwitcherFeedbackView(message: message))
+        contentKind = .message
         let width = min(max(display.appKitFrame.width - 80, 180), 320)
         let frame = CGRect(
             x: display.appKitFrame.midX - width / 2,
@@ -69,20 +131,24 @@ final class SwitcherOverlayController {
         present(content, frame: frame)
     }
 
-    private func present(_ content: AnyView, frame: CGRect) {
+    private func present(_ content: AnyView?, frame: CGRect) {
         let panel = panel ?? makePanel()
         visibilityGeneration += 1
-        if let hostingView {
-            hostingView.rootView = content
-        } else {
-            let hostingView = NSHostingView(rootView: content)
-            panel.contentView = hostingView
-            self.hostingView = hostingView
+        if let content {
+            if let hostingView {
+                hostingView.rootView = content
+            } else {
+                let hostingView = NSHostingView(rootView: content)
+                panel.contentView = hostingView
+                self.hostingView = hostingView
+            }
         }
 
         guard !panel.isVisible else {
             panel.alphaValue = 1
-            panel.setFrame(frame, display: true)
+            if panel.frame != frame {
+                panel.setFrame(frame, display: true)
+            }
             self.panel = panel
             return
         }
@@ -189,25 +255,43 @@ final class SwitcherOverlayController {
     }
 
     private func icon(for candidate: CandidateApp) -> NSImage {
-        if let bundleID = candidate.bundleID,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            return NSWorkspace.shared.icon(forFile: url.path)
-        }
-
         if let app = NSRunningApplication(processIdentifier: candidate.pid),
            let icon = app.icon {
             return icon
         }
 
+        if let bundleID = candidate.bundleID,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+
         return NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+    }
+
+    private func prewarmIcons(_ apps: ArraySlice<NSRunningApplication>) {
+        guard let app = apps.first else {
+            return
+        }
+
+        let id = app.bundleIdentifier ?? "pid:\(app.processIdentifier)"
+        if itemCache[id] == nil,
+           let name = app.localizedName,
+           let icon = app.icon {
+            itemCache[id] = SwitcherOverlayItem(id: id, name: name, icon: icon)
+        }
+
+        let remainingApps = apps.dropFirst()
+        guard !remainingApps.isEmpty else {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            self?.prewarmIcons(remainingApps)
+        }
     }
 }
 
-struct SwitcherOverlayView: View {
-    let items: [SwitcherOverlayItem]
-    let selectedID: String?
-    let onSelect: (String) -> Void
-    let onCommit: () -> Void
+private struct SwitcherOverlayView: View {
+    @ObservedObject var model: SwitcherOverlayModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Namespace private var selectionNamespace
@@ -217,14 +301,13 @@ struct SwitcherOverlayView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: SwitcherMetrics.itemSpacing) {
-                        ForEach(items) { item in
+                        ForEach(model.items) { item in
                             SwitcherItemButton(
                                 item: item,
-                                isSelected: item.id == selectedID,
+                                isSelected: item.id == model.selectedID,
                                 selectionNamespace: selectionNamespace,
                                 onCommit: {
-                                    onSelect(item.id)
-                                    onCommit()
+                                    model.selectAndCommit(item.id)
                                 }
                             )
                             .id(item.id)
@@ -235,9 +318,9 @@ struct SwitcherOverlayView: View {
                 }
                 .frame(height: 80)
                 .onAppear {
-                    scroll(to: selectedID, proxy: proxy)
+                    scroll(to: model.selectedID, proxy: proxy)
                 }
-                .onChange(of: selectedID) { selectedID in
+                .onChange(of: model.selectedID) { selectedID in
                     scroll(to: selectedID, proxy: proxy)
                 }
             }
@@ -261,11 +344,11 @@ struct SwitcherOverlayView: View {
     }
 
     private var selectedName: String {
-        items.first { $0.id == selectedID }?.name ?? ""
+        model.items.first { $0.id == model.selectedID }?.name ?? ""
     }
 
     private func scroll(to id: String?, proxy: ScrollViewProxy) {
-        guard let id else { return }
+        guard model.scrollsSelection, let id else { return }
         DispatchQueue.main.async {
             if reduceMotion {
                 proxy.scrollTo(id, anchor: .center)

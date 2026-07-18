@@ -10,14 +10,31 @@ private struct RunningAppInfo {
 }
 
 final class WindowProvider {
+    private static let windowListOptions: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    private static let prewarmQueue = DispatchQueue(label: "com.sergey.locus.window-prewarm", qos: .userInitiated)
+    private var appInfoByPID: [pid_t: RunningAppInfo] = [:]
+
+    func prewarm() {
+        Self.prewarmQueue.async {
+            autoreleasepool {
+                _ = Self.rawWindows()
+            }
+        }
+    }
+
     func snapshot() -> [WindowInfo] {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let rawWindows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+        guard let rawWindows = Self.rawWindows() else {
             return []
         }
 
-        var appInfoByPID: [pid_t: RunningAppInfo] = [:]
-        return rawWindows.compactMap { windowInfo(from: $0, appInfoByPID: &appInfoByPID) }
+        var livePIDs: Set<pid_t> = []
+        let windows = rawWindows.compactMap { windowInfo(from: $0, livePIDs: &livePIDs) }
+        appInfoByPID = appInfoByPID.filter { livePIDs.contains($0.key) }
+        return windows
+    }
+
+    private static func rawWindows() -> [[String: Any]]? {
+        CGWindowListCopyWindowInfo(windowListOptions, kCGNullWindowID) as? [[String: Any]]
     }
 
     func candidates(on display: DisplayInfo, windows: [WindowInfo]) -> [CandidateApp] {
@@ -47,7 +64,7 @@ final class WindowProvider {
         return result
     }
 
-    private func windowInfo(from raw: [String: Any], appInfoByPID: inout [pid_t: RunningAppInfo]) -> WindowInfo? {
+    private func windowInfo(from raw: [String: Any], livePIDs: inout Set<pid_t>) -> WindowInfo? {
         guard let rawID = raw[kCGWindowNumber as String],
               let rawPID = raw[kCGWindowOwnerPID as String],
               let ownerName = raw[kCGWindowOwnerName as String] as? String,
@@ -59,7 +76,21 @@ final class WindowProvider {
 
         let id = CGWindowID(Self.intValue(rawID))
         let pid = pid_t(Self.intValue(rawPID))
-        let appInfo = appInfo(for: pid, cache: &appInfoByPID)
+        let layer = Self.intValue(raw[kCGWindowLayer as String])
+        let alpha = Self.doubleValue(raw[kCGWindowAlpha as String])
+        guard layer == 0,
+              alpha > 0,
+              bounds.width >= 80,
+              bounds.height >= 40,
+              pid != getpid() else {
+            return nil
+        }
+
+        livePIDs.insert(pid)
+        let appInfo = appInfo(for: pid)
+        guard appInfo.activationPolicy == .regular else {
+            return nil
+        }
         let title = raw[kCGWindowName as String] as? String
 
         return WindowInfo(
@@ -71,13 +102,13 @@ final class WindowProvider {
             activationPolicy: appInfo.activationPolicy,
             title: title?.isEmpty == true ? nil : title,
             bounds: bounds,
-            layer: Self.intValue(raw[kCGWindowLayer as String]),
-            alpha: Self.doubleValue(raw[kCGWindowAlpha as String])
+            layer: layer,
+            alpha: alpha
         )
     }
 
-    private func appInfo(for pid: pid_t, cache: inout [pid_t: RunningAppInfo]) -> RunningAppInfo {
-        if let cached = cache[pid] {
+    private func appInfo(for pid: pid_t) -> RunningAppInfo {
+        if let cached = appInfoByPID[pid] {
             return cached
         }
 
@@ -87,7 +118,9 @@ final class WindowProvider {
             bundleID: app?.bundleIdentifier,
             activationPolicy: app?.activationPolicy
         )
-        cache[pid] = info
+        if info.activationPolicy == .regular {
+            appInfoByPID[pid] = info
+        }
         return info
     }
 

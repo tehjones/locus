@@ -265,7 +265,7 @@ final class KeyboardInterceptor {
         }
 
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
+        timer.schedule(deadline: .now() + 0.01, repeating: 0.01, leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             guard let self, self.isSwitching else {
                 return

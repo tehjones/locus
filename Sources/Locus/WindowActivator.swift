@@ -61,22 +61,22 @@ final class WindowActivator {
     }
 
     private func accessibilityWindow(for candidate: CandidateApp, appElement: AXUIElement) -> AXUIElement? {
-        guard let windows = windowSnapshots(for: appElement), !windows.isEmpty else {
+        guard let windows = accessibilityWindows(for: appElement), !windows.isEmpty else {
             return nil
         }
 
         let targetWindowIDs = Set(candidate.windows.map(\.id))
-        if let exactMatch = windows.first(where: { snapshot in
-            snapshot.number.map { targetWindowIDs.contains($0) } == true
+        if let exactMatch = windows.first(where: { window in
+            windowNumber(for: window).map { targetWindowIDs.contains($0) } == true
         }) {
-            return exactMatch.element
+            return exactMatch
         }
 
         if windows.count == 1, candidate.windows.count == 1 {
-            return windows[0].element
+            return windows[0]
         }
 
-        let scoredWindows = windows.compactMap { window -> (AXUIElement, CGFloat)? in
+        let scoredWindows = windows.compactMap(windowSnapshot).compactMap { window -> (AXUIElement, CGFloat)? in
             let scores = candidate.windows.compactMap { score(window, against: $0) }
             guard let bestScore = scores.min() else {
                 return nil
@@ -105,13 +105,13 @@ final class WindowActivator {
         AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
     }
 
-    private func windowSnapshots(for appElement: AXUIElement) -> [AXWindowSnapshot]? {
+    private func accessibilityWindows(for appElement: AXUIElement) -> [AXUIElement]? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success else {
             return nil
         }
 
-        return (value as? [AXUIElement])?.compactMap(windowSnapshot)
+        return value as? [AXUIElement]
     }
 
     private func windowSnapshot(for window: AXUIElement) -> AXWindowSnapshot? {
