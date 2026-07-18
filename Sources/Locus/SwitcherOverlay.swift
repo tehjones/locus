@@ -10,13 +10,13 @@ struct SwitcherOverlayItem: Identifiable {
 }
 
 private enum SwitcherMetrics {
-    static let iconSize: CGFloat = 48
-    static let itemPadding: CGFloat = 8
-    static let itemSpacing: CGFloat = 10
-    static let horizontalPadding: CGFloat = 16
-    static let panelHeight: CGFloat = 120
-    static let panelCornerRadius: CGFloat = 16
-    static let itemCornerRadius: CGFloat = 12
+    static let iconSize: CGFloat = 80
+    static let itemPadding: CGFloat = 12
+    static let itemSpacing: CGFloat = 14
+    static let horizontalPadding: CGFloat = 24
+    static let panelHeight: CGFloat = 168
+    static let panelCornerRadius: CGFloat = 22
+    static let itemCornerRadius: CGFloat = 16
 
     static var itemWidth: CGFloat {
         iconSize + itemPadding * 2
@@ -316,7 +316,7 @@ private struct SwitcherOverlayView: View {
                     .padding(.horizontal, SwitcherMetrics.horizontalPadding)
                     .padding(.vertical, 8)
                 }
-                .frame(height: 80)
+                .frame(height: 120)
                 .onAppear {
                     scroll(to: model.selectedID, proxy: proxy)
                 }
@@ -326,13 +326,13 @@ private struct SwitcherOverlayView: View {
             }
 
             Text(selectedName)
-                .font(.callout.weight(.semibold))
+                .font(.title3.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
-                .frame(height: 18)
+                .frame(height: 22)
                 .padding(.horizontal, SwitcherMetrics.horizontalPadding)
-                .padding(.bottom, 14)
+                .padding(.bottom, 18)
                 .accessibilityHidden(true)
         }
         .background(.thickMaterial)
