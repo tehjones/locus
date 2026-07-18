@@ -1,5 +1,6 @@
 import AppKit
 import LocusCore
+import QuartzCore
 import SwiftUI
 
 struct SwitcherOverlayItem: Identifiable {
@@ -8,10 +9,34 @@ struct SwitcherOverlayItem: Identifiable {
     let icon: NSImage
 }
 
+private enum SwitcherMetrics {
+    static let iconSize: CGFloat = 48
+    static let itemPadding: CGFloat = 8
+    static let itemSpacing: CGFloat = 10
+    static let horizontalPadding: CGFloat = 16
+    static let panelHeight: CGFloat = 120
+    static let panelCornerRadius: CGFloat = 16
+    static let itemCornerRadius: CGFloat = 12
+
+    static var itemWidth: CGFloat {
+        iconSize + itemPadding * 2
+    }
+
+    static func contentWidth(for itemCount: Int) -> CGFloat {
+        guard itemCount > 0 else {
+            return horizontalPadding * 2
+        }
+        return CGFloat(itemCount) * itemWidth
+            + CGFloat(itemCount - 1) * itemSpacing
+            + horizontalPadding * 2
+    }
+}
+
 final class SwitcherOverlayController {
     private var panel: NSPanel?
     private var hostingView: NSHostingView<AnyView>?
     private var itemCache: [String: SwitcherOverlayItem] = [:]
+    private var visibilityGeneration = 0
 
     func show(
         candidates: [CandidateApp],
@@ -46,6 +71,7 @@ final class SwitcherOverlayController {
 
     private func present(_ content: AnyView, frame: CGRect) {
         let panel = panel ?? makePanel()
+        visibilityGeneration += 1
         if let hostingView {
             hostingView.rootView = content
         } else {
@@ -53,13 +79,57 @@ final class SwitcherOverlayController {
             panel.contentView = hostingView
             self.hostingView = hostingView
         }
-        panel.setFrame(frame, display: true)
+
+        guard !panel.isVisible else {
+            panel.alphaValue = 1
+            panel.setFrame(frame, display: true)
+            self.panel = panel
+            return
+        }
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let initialFrame = reduceMotion ? frame : scaledFrame(frame, scale: 0.98)
+        panel.alphaValue = 0
+        panel.setFrame(initialFrame, display: true)
         panel.orderFrontRegardless()
         self.panel = panel
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = reduceMotion ? 0.08 : 0.1
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            if !reduceMotion {
+                panel.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
     func hide() {
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible else {
+            return
+        }
+
+        visibilityGeneration += 1
+        let generation = visibilityGeneration
+        let visibleFrame = panel.frame
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let hiddenFrame = reduceMotion ? visibleFrame : scaledFrame(visibleFrame, scale: 0.98)
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = reduceMotion ? 0.08 : 0.1
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            if !reduceMotion {
+                panel.animator().setFrame(hiddenFrame, display: true)
+            }
+        } completionHandler: { [weak self, weak panel] in
+            guard let self, let panel, self.visibilityGeneration == generation else {
+                return
+            }
+            panel.orderOut(nil)
+            panel.alphaValue = 1
+            panel.setFrame(visibleFrame, display: false)
+        }
     }
 
     private func makePanel() -> NSPanel {
@@ -80,13 +150,20 @@ final class SwitcherOverlayController {
 
     private func switcherFrame(for itemCount: Int, on display: DisplayInfo) -> CGRect {
         let maxWidth = max(display.appKitFrame.width - 80, 180)
-        let width = min(max(CGFloat(itemCount) * 96 + 32, 180), maxWidth)
-        let height: CGFloat = 132
+        let width = min(max(SwitcherMetrics.contentWidth(for: itemCount), 180), maxWidth)
+        let height = SwitcherMetrics.panelHeight
         return CGRect(
             x: display.appKitFrame.midX - width / 2,
             y: display.appKitFrame.midY - height / 2,
             width: width,
             height: height
+        )
+    }
+
+    private func scaledFrame(_ frame: CGRect, scale: CGFloat) -> CGRect {
+        frame.insetBy(
+            dx: frame.width * (1 - scale) / 2,
+            dy: frame.height * (1 - scale) / 2
         )
     }
 
@@ -132,34 +209,59 @@ struct SwitcherOverlayView: View {
     let onSelect: (String) -> Void
     let onCommit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Namespace private var selectionNamespace
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(items) { item in
-                        SwitcherItemButton(
-                            item: item,
-                            isSelected: item.id == selectedID,
-                            onCommit: {
-                                onSelect(item.id)
-                                onCommit()
-                            }
-                        )
-                        .id(item.id)
+        VStack(spacing: 8) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: SwitcherMetrics.itemSpacing) {
+                        ForEach(items) { item in
+                            SwitcherItemButton(
+                                item: item,
+                                isSelected: item.id == selectedID,
+                                selectionNamespace: selectionNamespace,
+                                onCommit: {
+                                    onSelect(item.id)
+                                    onCommit()
+                                }
+                            )
+                            .id(item.id)
+                        }
                     }
+                    .padding(.horizontal, SwitcherMetrics.horizontalPadding)
+                    .padding(.vertical, 8)
                 }
-                .padding(12)
+                .frame(height: 80)
+                .onAppear {
+                    scroll(to: selectedID, proxy: proxy)
+                }
+                .onChange(of: selectedID) { selectedID in
+                    scroll(to: selectedID, proxy: proxy)
+                }
             }
-            .onAppear {
-                scroll(to: selectedID, proxy: proxy)
-            }
-            .onChange(of: selectedID) { selectedID in
-                scroll(to: selectedID, proxy: proxy)
-            }
+
+            Text(selectedName)
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity)
+                .frame(height: 18)
+                .padding(.horizontal, SwitcherMetrics.horizontalPadding)
+                .padding(.bottom, 14)
+                .accessibilityHidden(true)
         }
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(.thickMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: SwitcherMetrics.panelCornerRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: SwitcherMetrics.panelCornerRadius)
+                .stroke(Color.primary.opacity(contrast == .increased ? 0.24 : 0.1), lineWidth: 1)
+        }
+    }
+
+    private var selectedName: String {
+        items.first { $0.id == selectedID }?.name ?? ""
     }
 
     private func scroll(to id: String?, proxy: ScrollViewProxy) {
@@ -179,6 +281,7 @@ struct SwitcherOverlayView: View {
 private struct SwitcherItemButton: View {
     let item: SwitcherOverlayItem
     let isSelected: Bool
+    let selectionNamespace: Namespace.ID
     let onCommit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -186,24 +289,16 @@ private struct SwitcherItemButton: View {
 
     var body: some View {
         Button(action: onCommit) {
-            VStack(spacing: 7) {
-                Image(nsImage: item.icon)
-                    .resizable()
-                    .frame(width: 48, height: 48)
-                    .accessibilityHidden(true)
-                Text(item.name)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .truncationMode(.tail)
-                    .frame(width: 84)
-                    .frame(minHeight: 28, alignment: .top)
-            }
+            Image(nsImage: item.icon)
+                .resizable()
+                .frame(width: SwitcherMetrics.iconSize, height: SwitcherMetrics.iconSize)
+                .accessibilityHidden(true)
         }
         .buttonStyle(SwitcherItemButtonStyle(
             isSelected: isSelected,
             isHovered: isHovered,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            selectionNamespace: selectionNamespace
         ))
         .onHover { isHovered = $0 }
         .accessibilityLabel(item.name)
@@ -216,34 +311,33 @@ private struct SwitcherItemButtonStyle: ButtonStyle {
     let isSelected: Bool
     let isHovered: Bool
     let reduceMotion: Bool
+    let selectionNamespace: Namespace.ID
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.vertical, 8)
-            .padding(.horizontal, 6)
-            .background(backgroundColor(isPressed: configuration.isPressed))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 2)
+            .padding(SwitcherMetrics.itemPadding)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: SwitcherMetrics.itemCornerRadius)
+                        .fill(Color.accentColor.opacity(configuration.isPressed ? 0.28 : 0.18))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: SwitcherMetrics.itemCornerRadius)
+                                .stroke(Color.accentColor.opacity(0.9), lineWidth: 1.5)
+                        }
+                        .matchedGeometryEffect(id: "selection", in: selectionNamespace)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: SwitcherMetrics.itemCornerRadius)
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
+                }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: SwitcherMetrics.itemCornerRadius))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: configuration.isPressed)
+            .animation(
+                reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 1, blendDuration: 0),
+                value: isSelected
+            )
             .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: isHovered)
-    }
-
-    private func backgroundColor(isPressed: Bool) -> Color {
-        if isPressed {
-            return Color.accentColor.opacity(0.34)
-        }
-        if isSelected {
-            return Color.accentColor.opacity(0.24)
-        }
-        if isHovered {
-            return Color.primary.opacity(0.08)
-        }
-        return .clear
     }
 }
 
