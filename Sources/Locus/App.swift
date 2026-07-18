@@ -50,6 +50,7 @@ struct MenuContent: View {
         Button("About Locus") {
             NSApplication.shared.orderFrontStandardAboutPanel(options: [
                 .applicationName: "Locus",
+                .applicationIcon: NSApplication.shared.applicationIconImage ?? NSImage(),
                 .applicationVersion: Self.applicationVersion,
                 .credits: NSAttributedString(
                     string: "Experimental app switcher scoped to the active display.",

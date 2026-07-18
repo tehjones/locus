@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        configureApplicationIcon()
         let didSetPolicy = NSApplication.shared.setActivationPolicy(.accessory)
         Diagnostics.log("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
         windowProvider.prewarm()
@@ -73,6 +74,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.refreshPermissionState()
         }
+    }
+
+    private func configureApplicationIcon() {
+        guard let iconURL = Bundle.main.url(forResource: "Locus", withExtension: "icns"),
+              let icon = NSImage(contentsOf: iconURL) else {
+            return
+        }
+        NSApplication.shared.applicationIconImage = icon
     }
 
     func applicationWillTerminate(_ notification: Notification) {
