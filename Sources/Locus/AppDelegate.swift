@@ -5,8 +5,8 @@ import LocusCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var isAccessibilityTrusted = false
-    @Published var isEventListeningTrusted = false
     @Published var isKeyboardInterceptorRunning = false
+    @Published private(set) var isLocusEnabled = UserDefaults.standard.object(forKey: "isLocusEnabled") as? Bool ?? true
     @Published var shortcutStatus = "Shortcut inactive"
     @Published var canRetryShortcutActivation = false
     @Published var lastDumpSummary = "No dump yet"
@@ -15,15 +15,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let windowProvider = WindowProvider()
     private let windowActivator = WindowActivator()
     private let overlayController = SwitcherOverlayController()
+    private var onboardingWindowController: OnboardingWindowController?
     private var keyboardInterceptor: KeyboardInterceptor?
     private var appActivationObserver: NSObjectProtocol?
     private var appDeactivationObserver: NSObjectProtocol?
     private var permissionTimer: Timer?
     private var pendingShortcutRelaunchWorkItem: DispatchWorkItem?
+    private var feedbackHideWorkItem: DispatchWorkItem?
     private var shortcutRelaunchStatus: String?
     private var didObservePermissionSettings = false
     private var isShortcutRelaunching = false
-    private var didRequestPermissionsThisSession = false
     private var eventTapStartAttempts = 0
     private var recentAppIDs: [String] = []
     private var switcherState = SwitcherStateMachine()
@@ -40,7 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private let maxEventTapStartAttempts = 12
     private let shortcutRelaunchPollInterval: TimeInterval = 0.5
     private let eventTapRelaunchDelay: TimeInterval = 1.5
+    private let feedbackDuration: TimeInterval = 1.0
     private let shortcutAutoRelaunchKey = "didAutoRelaunchForShortcutActivation"
+    private let locusEnabledKey = "isLocusEnabled"
 
     private enum ShortcutRelaunchReason {
         case permissionRequest
@@ -49,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     var arePermissionsGranted: Bool {
-        isAccessibilityTrusted && isEventListeningTrusted
+        isAccessibilityTrusted
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -57,9 +60,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Diagnostics.log("Locus startup activationPolicy=\(Self.describe(NSRunningApplication.current.activationPolicy)) setAccessory=\(didSetPolicy)")
 
         refreshPermissionState()
-        Diagnostics.permission("startup \(runtimeSummary) accessibility=\(isAccessibilityTrusted) inputMonitoring=\(isEventListeningTrusted)")
+        Diagnostics.permission("startup \(runtimeSummary) accessibility=\(isAccessibilityTrusted)")
         if !arePermissionsGranted {
-            requestPermissions(resetAutoRelaunchGuard: false)
+            DispatchQueue.main.async { [weak self] in
+                self?.showOnboarding()
+            }
         }
         recordFrontmostApp()
         startAppActivationObserver()
@@ -72,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
         pendingShortcutRelaunchWorkItem?.cancel()
+        feedbackHideWorkItem?.cancel()
         cancelPendingActivation()
         resetCycleSession()
         keyboardInterceptor?.stop()
@@ -83,26 +89,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    func requestPermissions() {
-        requestPermissions(resetAutoRelaunchGuard: true)
-    }
-
-    private func requestPermissions(resetAutoRelaunchGuard: Bool) {
-        if resetAutoRelaunchGuard {
-            UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
-        }
-
-        didRequestPermissionsThisSession = true
+    func requestAccessibilityPermission() {
+        UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
         eventTapStartAttempts = 0
         shortcutStatus = missingPermissionStatus
         canRetryShortcutActivation = false
 
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         isAccessibilityTrusted = AXIsProcessTrustedWithOptions(options)
-        isEventListeningTrusted = CGPreflightListenEventAccess() || CGRequestListenEventAccess()
-        Diagnostics.permission("request-permissions resetGuard=\(resetAutoRelaunchGuard) accessibility=\(isAccessibilityTrusted) inputMonitoring=\(isEventListeningTrusted) \(runtimeSummary)")
+        Diagnostics.permission("request-permission target=accessibility accessibility=\(isAccessibilityTrusted) \(runtimeSummary)")
         syncKeyboardInterceptor()
         scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionRequest)
+    }
+
+    func setLocusEnabled(_ enabled: Bool) {
+        guard enabled != isLocusEnabled else {
+            return
+        }
+
+        isLocusEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: locusEnabledKey)
+        eventTapStartAttempts = 0
+        Diagnostics.permission("set-enabled enabled=\(enabled) \(runtimeSummary)")
+        syncKeyboardInterceptor()
+    }
+
+    func showOnboarding() {
+        let view = makeOnboardingView()
+        if let onboardingWindowController {
+            onboardingWindowController.update(view: view)
+        } else {
+            onboardingWindowController = OnboardingWindowController(view: view)
+        }
+
+        if #available(macOS 14.0, *) {
+            NSApplication.shared.activate()
+        } else {
+            NSRunningApplication.current.activate(options: [])
+        }
+        onboardingWindowController?.present()
+    }
+
+    private func closeOnboarding() {
+        onboardingWindowController?.close()
+    }
+
+    private func updateOnboarding() {
+        onboardingWindowController?.update(view: makeOnboardingView())
+    }
+
+    private func makeOnboardingView() -> OnboardingView {
+        OnboardingView(
+            isAccessibilityTrusted: isAccessibilityTrusted,
+            onRequestAccessibility: { [weak self] in
+                self?.requestAccessibilityPermission()
+            },
+            onClose: { [weak self] in
+                self?.closeOnboarding()
+            }
+        )
     }
 
     func openAccessibilitySettings() {
@@ -112,17 +157,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
     }
 
-    func openInputMonitoringSettings() {
-        Diagnostics.permission("open-settings target=input-monitoring \(runtimeSummary)")
-        openPrivacySettings(anchor: "Privacy_ListenEvent")
-        UserDefaults.standard.set(false, forKey: shortcutAutoRelaunchKey)
-        scheduleShortcutAutoRelaunchIfNeeded(reason: .permissionSettings)
-    }
-
     func retryShortcutActivation() {
         guard arePermissionsGranted else {
-            Diagnostics.permission("retry-shortcut while-permissions-missing accessibility=\(isAccessibilityTrusted) inputMonitoring=\(isEventListeningTrusted)")
-            requestPermissions()
+            Diagnostics.permission("retry-shortcut while-permissions-missing accessibility=\(isAccessibilityTrusted)")
+            shortcutStatus = missingPermissionStatus
             return
         }
 
@@ -165,16 +203,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func refreshPermissionState() {
+        let previousAccessibilityTrust = isAccessibilityTrusted
         let hadPermissions = arePermissionsGranted
-        isAccessibilityTrusted = AXIsProcessTrusted()
-        isEventListeningTrusted = CGPreflightListenEventAccess()
+        refreshPermissionTrust()
         if !hadPermissions, arePermissionsGranted {
             eventTapStartAttempts = 0
         }
         syncKeyboardInterceptor()
+        if previousAccessibilityTrust != isAccessibilityTrusted {
+            updateOnboarding()
+        }
+    }
+
+    private func refreshPermissionTrust() {
+        isAccessibilityTrusted = AXIsProcessTrusted()
     }
 
     private func syncKeyboardInterceptor() {
+        guard isLocusEnabled else {
+            cancelShortcutAutoRelaunch()
+            cancelPendingActivation()
+            resetCycleSession()
+            keyboardInterceptor?.stop()
+            keyboardInterceptor = nil
+            isKeyboardInterceptorRunning = false
+            eventTapStartAttempts = 0
+            canRetryShortcutActivation = false
+            shortcutStatus = "Locus paused"
+            return
+        }
+
         guard arePermissionsGranted else {
             cancelPendingActivation()
             resetCycleSession()
@@ -183,8 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             isKeyboardInterceptorRunning = false
             eventTapStartAttempts = 0
             canRetryShortcutActivation = false
-            shortcutStatus = shortcutRelaunchStatus
-                ?? (didRequestPermissionsThisSession ? missingPermissionStatus : "Shortcut inactive")
+            shortcutStatus = shortcutRelaunchStatus ?? missingPermissionStatus
             return
         }
 
@@ -316,7 +373,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         if didObservePermissionSettings {
-            schedulePermissionSettingsClosedRelaunch(reason: "poll")
+            refreshPermissionTrust()
+            if arePermissionsGranted {
+                schedulePermissionSettingsClosedRelaunch(reason: "poll")
+            } else {
+                shortcutRelaunchStatus = nil
+                didObservePermissionSettings = false
+                Diagnostics.permission("settings-closed permission-incomplete accessibility=\(isAccessibilityTrusted)")
+            }
             return
         }
 
@@ -324,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func schedulePermissionSettingsClosedRelaunch(reason: String) {
-        guard canAutoRelaunchShortcut(ignoringGuard: true) else {
+        guard arePermissionsGranted, canAutoRelaunchShortcut(ignoringGuard: true) else {
             return
         }
 
@@ -392,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func canAutoRelaunchShortcut(ignoringGuard: Bool) -> Bool {
         isAppBundleRuntime
+            && isLocusEnabled
             && !isKeyboardInterceptorRunning
             && !isShortcutRelaunching
             && (ignoringGuard || !UserDefaults.standard.bool(forKey: shortcutAutoRelaunchKey))
@@ -402,16 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private var missingPermissionStatus: String {
-        switch (isAccessibilityTrusted, isEventListeningTrusted) {
-        case (false, false):
-            return "Grant Accessibility and Input Monitoring"
-        case (false, true):
-            return "Grant Accessibility permission"
-        case (true, false):
-            return "Grant Input Monitoring permission"
-        case (true, true):
-            return "Waiting for permissions..."
-        }
+        isAccessibilityTrusted ? "Waiting for permission..." : "Grant Accessibility permission"
     }
 
     private func openPrivacySettings(anchor: String) {
@@ -435,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func stepSwitcher(direction: SwitchDirection) {
+        cancelTransientFeedback()
         if !switcherState.isChoosing {
             cancelPendingActivation()
         }
@@ -453,7 +510,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             let orderedCandidates = ordered(candidates)
             guard orderedCandidates.count > 1 else {
                 Diagnostics.log("Locus: not enough candidates to switch")
-                resetCycleSession()
+                switcherState.resetCycle()
+                cycleDisplay = nil
+                lastDumpSummary = "No other apps on \(activeDisplay.name)"
+                showTransientFeedback("No other apps on this display", on: activeDisplay)
                 return
             }
 
@@ -478,7 +538,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private func commitSwitcher() {
         guard let target = switcherState.selectedCandidate() else {
             Diagnostics.log("Locus cycle commit session=\(cycleSessionID) target=nil")
-            resetCycleSession()
+            if feedbackHideWorkItem == nil {
+                resetCycleSession()
+            }
             return
         }
 
@@ -559,6 +621,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         )
     }
 
+    private func showTransientFeedback(_ message: String, on display: DisplayInfo) {
+        feedbackHideWorkItem?.cancel()
+        overlayController.showMessage(message, on: display)
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.feedbackHideWorkItem = nil
+            self?.overlayController.hide()
+        }
+        feedbackHideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + feedbackDuration, execute: work)
+    }
+
+    private func cancelTransientFeedback() {
+        guard feedbackHideWorkItem != nil else {
+            return
+        }
+        feedbackHideWorkItem?.cancel()
+        feedbackHideWorkItem = nil
+        overlayController.hide()
+    }
+
     private func scheduleCycleReset() {
         cycleResetWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -608,6 +691,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func resetCycleSession() {
+        feedbackHideWorkItem?.cancel()
+        feedbackHideWorkItem = nil
         cycleResetWorkItem?.cancel()
         cycleResetWorkItem = nil
         overlayController.hide()
@@ -737,7 +822,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         Diagnostics.permission("settings-deactivated app=\(Self.describe(app))")
-        schedulePermissionSettingsClosedRelaunch(reason: "workspace-deactivate")
+        refreshPermissionTrust()
+        if arePermissionsGranted {
+            schedulePermissionSettingsClosedRelaunch(reason: "workspace-deactivate")
+        } else {
+            shortcutRelaunchStatus = nil
+            didObservePermissionSettings = false
+        }
     }
 
     private func recordFrontmostApp() {

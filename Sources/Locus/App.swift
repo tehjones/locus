@@ -15,52 +15,37 @@ struct MenuContent: View {
     @ObservedObject var appDelegate: AppDelegate
 
     var body: some View {
-        Button(appDelegate.arePermissionsGranted ? "Permissions: Granted" : "Request Permissions") {
-            appDelegate.requestPermissions()
-        }
-        .disabled(appDelegate.arePermissionsGranted)
+        if appDelegate.arePermissionsGranted {
+            Toggle("Enable Locus", isOn: Binding(
+                get: { appDelegate.isLocusEnabled },
+                set: { appDelegate.setLocusEnabled($0) }
+            ))
 
-        Text(appDelegate.isAccessibilityTrusted ? "Accessibility: Granted" : "Accessibility: Not Granted")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-        Text(appDelegate.isEventListeningTrusted ? "Input Monitoring: Granted" : "Input Monitoring: Not Granted")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-        if !appDelegate.isAccessibilityTrusted {
-            Button("Open Accessibility Settings") {
-                appDelegate.openAccessibilitySettings()
+            if appDelegate.canRetryShortcutActivation {
+                Text("⌘Tab isn't active.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Try Again") {
+                    appDelegate.retryShortcutActivation()
+                }
             }
-        }
-
-        if !appDelegate.isEventListeningTrusted {
-            Button("Open Input Monitoring Settings") {
-                appDelegate.openInputMonitoringSettings()
+        } else {
+            Button("Set Up Locus…") {
+                appDelegate.showOnboarding()
             }
         }
 
         Divider()
 
-        Text(appDelegate.shortcutStatus)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+        if Self.showsDiagnostics {
+            Menu("Diagnostics") {
+                Button("Dump Active Display Windows") {
+                    appDelegate.dumpActiveDisplayWindows()
+                }
 
-        if appDelegate.canRetryShortcutActivation {
-            Button("Retry Shortcut") {
-                appDelegate.retryShortcutActivation()
+                Text(appDelegate.lastDumpSummary)
             }
         }
-
-        Button("Dump Active Display Windows") {
-            appDelegate.dumpActiveDisplayWindows()
-        }
-
-        Text(appDelegate.lastDumpSummary)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-        Divider()
 
         Button("About Locus") {
             NSApplication.shared.orderFrontStandardAboutPanel(options: [
@@ -87,5 +72,9 @@ struct MenuContent: View {
         let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "debug"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
         return "\(shortVersion) (\(build))"
+    }
+
+    private static var showsDiagnostics: Bool {
+        ProcessInfo.processInfo.environment["LOCUS_DEBUG"] == "1"
     }
 }

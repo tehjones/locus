@@ -33,29 +33,27 @@ For terminal diagnostics, run the SwiftPM executable:
 swift run Locus
 ```
 
-Locus needs both Accessibility and Input Monitoring permission before it can
-replace `Cmd+Tab`.
+Locus needs Accessibility permission to find and focus app windows and replace
+`Cmd+Tab`.
 
-After permissions are granted, Locus may reopen itself once so macOS applies
-Input Monitoring to the running app. If you use the menu item to open privacy
-settings, Locus waits until System Settings is no longer active before
-reopening.
+Locus opens a setup window that explains the permission before requesting it.
+Once setup is complete, use `Enable Locus` in the menu to pause or resume the
+shortcut without quitting the app.
 
-If Input Monitoring is still shown as not granted, use the menu item to open
-Input Monitoring settings and enable Locus there. If shortcut activation still
-fails after the automatic reopen, use `Retry Shortcut` from the menu.
+After permission is granted, Locus may reopen itself once if macOS does not
+activate the shortcut in the running app. If activation still fails, use
+`Try Again` from the menu.
 
 Permission and relaunch diagnostics are written to
 `~/Library/Logs/Locus/permission.log`.
-
-Use the menu bar item to run `Dump Active Display Windows`, then check the
-process output.
 
 Set `LOCUS_DEBUG=1` when running from a terminal to enable switcher diagnostics:
 
 ```sh
 LOCUS_DEBUG=1 swift run Locus
 ```
+
+In debug mode, the menu also includes `Dump Active Display Windows`.
 
 ## Shortcuts
 
