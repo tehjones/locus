@@ -53,7 +53,7 @@ struct MenuContent: View {
                 .applicationIcon: NSApplication.shared.applicationIconImage ?? NSImage(),
                 .applicationVersion: Self.applicationVersion,
                 .credits: NSAttributedString(
-                    string: "Experimental app switcher scoped to the active display.",
+                    string: "The familiar macOS app switcher, scoped to the active display.",
                     attributes: [.font: NSFont.systemFont(ofSize: 11)]
                 ),
             ])
