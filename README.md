@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="Resources/Locus.iconset/icon_512x512.png" width="128" height="128" alt="Locus app icon">
+</p>
+
 # Locus
 
 Locus is an experimental macOS app switcher scoped to the active display.
@@ -5,6 +9,10 @@ Locus is an experimental macOS app switcher scoped to the active display.
 This first version replaces `Cmd+Tab` while Locus is running. It lists normal
 visible app windows on the active display, shows a small switcher overlay, and
 activates the selected app when Command is released.
+
+## Download
+
+Grab the latest release from [GitHub Releases](https://github.com/tehjones/locus/releases/latest), unzip, and move `Locus.app` to `/Applications`. On first launch, right-click the app and choose **Open** — it is ad-hoc signed, so Gatekeeper will warn.
 
 ## Build
 
@@ -74,3 +82,7 @@ In debug mode, the menu also includes `Dump Active Display Windows`.
 - `Q`: quit the selected app.
 - Release `Cmd`: switch to the selected app.
 - `Esc`: cancel.
+
+## Sponsors
+
+- **EzTranslate** — [翻譯拍照](https://eztranslate.com.tw/)，快速又精準
