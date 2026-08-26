@@ -86,3 +86,4 @@ In debug mode, the menu also includes `Dump Active Display Windows`.
 ## Sponsors
 
 - **EzTranslate** — [翻譯拍照](https://eztranslate.com.tw/)，快速又精準
+- [**Epub Translator**](https://epubtranslator.net/) — Translate complete EPUB books online
