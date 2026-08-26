@@ -12,7 +12,7 @@ activates the selected app when Command is released.
 
 ## Download
 
-Grab the latest release from [GitHub Releases](https://github.com/thefelixl/locus/releases/latest), unzip, and move `Locus.app` to `/Applications`. On first launch, right-click the app and choose **Open** — it is ad-hoc signed, so Gatekeeper will warn.
+Grab the latest release from [GitHub Releases](https://github.com/indiemaze/locus/releases/latest), unzip, and move `Locus.app` to `/Applications`. On first launch, right-click the app and choose **Open** — it is ad-hoc signed, so Gatekeeper will warn.
 
 ## Build
 
